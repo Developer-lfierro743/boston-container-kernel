@@ -64,7 +64,13 @@ jobs:
             cred \
             user_namespace \
             uid_gid_map \
-            ucounts
+            ucounts \
+            ext_css_set \
+            cgroup_subsys_state \
+            cgroup_subsys \
+            cgroup_taskset \
+            css_task_iter \
+            cftype
           do
             echo "Analyzing $structure"
             pahole -C "$structure" kernel-build/vmlinux \

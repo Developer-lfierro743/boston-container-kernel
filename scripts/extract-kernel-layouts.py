@@ -19,6 +19,12 @@ TARGETS = (
     "user_namespace",
     "uid_gid_map",
     "ucounts",
+    "ext_css_set",
+    "cgroup_subsys_state",
+    "cgroup_subsys",
+    "cgroup_taskset",
+    "css_task_iter",
+    "cftype",
     "ipc_namespace",
 )
 

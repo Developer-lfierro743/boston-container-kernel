@@ -196,6 +196,7 @@ jobs:
           cp configs/build.config.boston dist/
           cp configs/rc1.config dist/
           cp configs/rc2.config dist/
+          cp configs/rc3.config dist/
           cp patches/0001-boston-rc1-ipc-kabi.patch dist/
 
           cd dist
