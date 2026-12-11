@@ -1,0 +1,128 @@
+name: Boston Kernel ABI Validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful kernel build run ID
+        required: true
+        default: '48722697801'
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ABI analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            dwarves \
+            abigail-tools \
+            binutils \
+            python3-pyelftools
+
+      - name: Download successful kernel build
+        uses: actions/download-artifact@v4
+        with:
+          name: boston-container-kernel
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: kernel-build
+
+      - name: Verify artifact integrity
+        working-directory: kernel-build
+        run: sha256sum -c SHA256SUMS
+
+      - name: Inspect kernel binary
+        run: |
+          mkdir -p abi-results
+          file kernel-build/vmlinux
+          readelf -h kernel-build/vmlinux
+          free -h
+          df -h
+
+      - name: Extract compiled structure layouts
+        run: |
+          for structure in \
+            module \
+            task_struct \
+            user_struct \
+            nsproxy \
+            cgroup \
+            cgroup_root \
+            css_set
+          do
+            echo "Analyzing $structure"
+            pahole -C "$structure" kernel-build/vmlinux \
+              > "abi-results/$structure.txt"
+          done
+
+      - name: Generate compiled ABI XML
+        run: |
+          abidw \
+            --out-file abi-results/compiled-abi.xml \
+            kernel-build/vmlinux
+
+      - name: Compare reference ABI
+        run: |
+          rc=0
+
+          abidiff \
+            kernel-build/abi.xml \
+            abi-results/compiled-abi.xml \
+            > abi-results/abi-diff.txt 2>&1 || rc=$?
+
+          echo "$rc" > abi-results/abi-diff-exit-code.txt
+
+          cat abi-results/abi-diff.txt
+
+          if (( rc & 3 )); then
+            echo "::error::ABI analysis encountered an error"
+            exit 1
+          elif (( rc != 0 )); then
+            echo "::warning::ABI differences detected; review report"
+          fi
+
+      - name: Extract baseline layout JSON
+        run: |
+          /usr/bin/python3 scripts/extract-kernel-layouts.py \
+            kernel-build/vmlinux \
+            > abi-results/baseline-layouts.json
+
+          /usr/bin/python3 -m json.tool \
+            abi-results/baseline-layouts.json \
+            > /dev/null
+
+      - name: Preserve baseline metadata
+        if: always()
+        run: |
+          mkdir -p abi-results
+
+          for f in \
+            Module.symvers \
+            resolved.config \
+            google-revisions.lock \
+            abi.prop
+          do
+            if [ -f "kernel-build/$f" ]; then
+              cp "kernel-build/$f" abi-results/
+            fi
+          done
+
+      - name: Upload ABI validation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boston-abi-validation
+          path: abi-results/
+          retention-days: 30
