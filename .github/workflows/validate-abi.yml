@@ -60,7 +60,11 @@ jobs:
             nsproxy \
             cgroup \
             cgroup_root \
-            css_set
+            css_set \
+            cred \
+            user_namespace \
+            uid_gid_map \
+            ucounts
           do
             echo "Analyzing $structure"
             pahole -C "$structure" kernel-build/vmlinux \

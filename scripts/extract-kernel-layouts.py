@@ -15,6 +15,10 @@ TARGETS = (
     "cgroup",
     "cgroup_root",
     "css_set",
+    "cred",
+    "user_namespace",
+    "uid_gid_map",
+    "ucounts",
     "ipc_namespace",
 )
 
