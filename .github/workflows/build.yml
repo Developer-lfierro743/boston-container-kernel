@@ -1,0 +1,177 @@
+name: Boston Container Kernel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  official:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout build repository
+        uses: actions/checkout@v4
+
+      - name: Reclaim runner storage
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /opt/hostedtoolcache
+          sudo rm -rf /usr/local/share/chromium
+          sudo rm -rf /usr/local/share/powershell
+          sudo rm -rf /usr/local/lib/node_modules
+          sudo apt-get clean
+          df -h /
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git rsync perl python3 \
+            binutils-aarch64-linux-gnu \
+            binutils-arm-linux-gnueabi
+
+      - name: Fetch pinned Google repositories
+        run: |
+          bash scripts/fetch-google.sh \
+            configs/google-revisions.lock \
+            "$GITHUB_WORKSPACE/aosp"
+
+      - name: Prepare Boston configuration
+        run: |
+          cp configs/stock.config \
+            aosp/boston-stock.config
+
+          cp configs/build.config.boston \
+            aosp/build.config.boston
+
+          mkdir -p dist
+
+      - name: Verify hermetic toolchain
+        run: |
+          cd aosp
+
+          CLANG=prebuilts-master/clang/host/linux-x86/clang-r416183b/bin
+
+          test -x "$CLANG/clang"
+          test -x "$CLANG/ld.lld"
+          test -d build/build-tools/sysroot
+
+          "$CLANG/clang" --version
+          "$CLANG/ld.lld" --version
+
+          for tool in make python3 abidiff pahole; do
+            test -x "build/build-tools/path/linux-x86/$tool"
+          done
+
+          mkdir -p prebuilts/gas/linux-x86
+
+          for prefix in aarch64-linux-gnu arm-linux-gnueabi; do
+            for tool in /usr/bin/"$prefix"-*; do
+              if [ -x "$tool" ]; then
+                ln -sf "$tool" prebuilts/gas/linux-x86/
+              fi
+            done
+          done
+
+          test -x prebuilts/gas/linux-x86/aarch64-linux-gnu-elfedit
+          test -x prebuilts/gas/linux-x86/arm-linux-gnueabi-elfedit
+
+          "$CLANG/ld.lld" --help > ../dist/linker-help.txt
+          grep -q -- '--threads=' ../dist/linker-help.txt
+
+      - name: Prepare expanded swap
+        run: |
+          free -h
+          df -h /
+          swapon --show
+
+          AVAILABLE=$(df -BG --output=avail / |
+            tail -1 | tr -dc '0-9')
+
+          if [ "$AVAILABLE" -lt 40 ]; then
+            echo "Insufficient storage for swap and build output"
+            exit 1
+          fi
+
+          sudo fallocate -l 24G /swapfile-gki
+          sudo chmod 600 /swapfile-gki
+          sudo mkswap /swapfile-gki
+          sudo swapon /swapfile-gki
+
+          free -h
+          swapon --show
+          df -h /
+
+      - name: Official Google kernel build
+        run: |
+          set -o pipefail
+
+          (
+            while true; do
+              date -u
+              free -h
+              swapon --show
+              df -h /
+              ps -eo pid,comm,rss,%mem,%cpu \
+                --sort=-rss | head -10
+              sleep 30
+            done
+          ) > >(tee dist/resources.log) 2>&1 &
+
+          MONITOR_PID=$!
+          trap 'kill "$MONITOR_PID" 2>/dev/null || true' EXIT
+
+          cd aosp
+
+          BUILD_CONFIG=common/build.config.gki.aarch64 \
+          BUILD_CONFIG_FRAGMENTS=build.config.boston \
+          DIST_DIR="$GITHUB_WORKSPACE/dist" \
+          bash build/build.sh \
+            -j4 \
+            'LD=ld.lld --threads=1' \
+            2>&1 | tee "$GITHUB_WORKSPACE/dist/build.log"
+
+      - name: Collect build metadata
+        if: always()
+        run: |
+          mkdir -p dist
+
+          OUT=aosp/out/android12-5.10/common
+
+          for file in .config Module.symvers modules.order abi_symbollist.raw; do
+            if [ -f "$OUT/$file" ]; then
+              cp "$OUT/$file" dist/
+            fi
+          done
+
+          if [ -f dist/.config ]; then
+            mv dist/.config dist/resolved.config
+          fi
+
+          free -h > dist/final-memory.txt
+          df -h > dist/final-disk.txt
+          swapon --show > dist/final-swap.txt
+          sudo dmesg -T > dist/dmesg.txt || true
+
+          cp configs/google-revisions.lock dist/
+          cp configs/build.config.boston dist/
+
+          cd dist
+          find . -type f ! -name SHA256SUMS \
+            -print0 | sort -z |
+            xargs -0 -r sha256sum > SHA256SUMS
+
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boston-container-kernel
+          path: dist/
+          retention-days: 14

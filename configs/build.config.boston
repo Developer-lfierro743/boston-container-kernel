@@ -1,0 +1,20 @@
+# Boston stock GKI baseline.
+# Loaded after Google's official GKI configuration.
+
+HERMETIC_TOOLCHAIN=1
+LTO=full
+
+TRIM_NONLISTED_KMI=1
+KMI_SYMBOL_LIST_STRICT_MODE=1
+KMI_ENFORCED=1
+
+function boston_stock_config() {
+    cp "${ROOT_DIR}/boston-stock.config" "${OUT_DIR}/.config"
+
+    (cd "${ROOT_DIR}/${KERNEL_DIR}" &&
+        make "${TOOL_ARGS[@]}" \
+        O="${OUT_DIR}" \
+        "${MAKE_ARGS[@]}" olddefconfig)
+}
+
+POST_DEFCONFIG_CMDS="check_defconfig && boston_stock_config"

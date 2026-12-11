@@ -1,0 +1,10 @@
+dbfab7e0de2e04316b526ef938b1140d7a5fd40d build
+d39eb19e2e283d036f43da23b8a6a453a383bf91 common
+a89e3169b6f22716d9b9c80fd1e0034bfd3fd492 common-modules/virtual-device
+6f0a2a72f849d8bb8e708587582c20019ef91a3c hikey-modules
+c10b7ea022edc356d37c092d7ca46bcb860f8a90 kernel/configs
+6e3223f76384455acde43affde3df0ea9df66c0d prebuilts-master/clang/host/linux-x86
+cfedc16ec3deb680fca6fe2aff44a1837a97b50d prebuilts/build-tools
+4e6f66acf138d40d9a80be24b275abb9c6eed729 prebuilts/gcc/linux-x86/host/x86_64-linux-glibc2.17-4.8
+ca5b087f88c0302ff66f59a6f26be663e92baf15 prebuilts/kernel-build-tools
+34bc8bfb493401f7aadbd3b434f9fbfa521e9301 tools/mkbootimg

@@ -1,0 +1,11 @@
+aosp/
+out/
+dist/
+*.img
+*.ko
+*.zip
+*.tar.gz
+*.pem
+*.key
+.env
+.env.*
