@@ -1,0 +1,726 @@
+diff --git a/include/linux/cgroup-defs.h b/include/linux/cgroup-defs.h
+index 3ee42f154..82250094a 100644
+--- a/include/linux/cgroup-defs.h
++++ b/include/linux/cgroup-defs.h
+@@ -41,9 +41,19 @@ struct poll_table_struct;
+ /* define the enumeration of all cgroup subsystems */
+ #define SUBSYS(_x) _x ## _cgrp_id,
+ enum cgroup_subsys_id {
++#ifdef CONFIG_BOSTON_PIDS_KABI
++#define BOSTON_LEGACY_ENUM
++#endif
+ #include <linux/cgroup_subsys.h>
+ 	CGROUP_SUBSYS_COUNT,
+ };
++#undef BOSTON_LEGACY_ENUM
++#ifdef CONFIG_BOSTON_PIDS_KABI
++enum { pids_cgrp_id = CGROUP_SUBSYS_COUNT };
++#define BOSTON_SUBSYS_COUNT (CGROUP_SUBSYS_COUNT + 1)
++#else
++#define BOSTON_SUBSYS_COUNT CGROUP_SUBSYS_COUNT
++#endif
+ #undef SUBSYS
+ 
+ /* bits in struct cgroup_subsys_state flags field */
+diff --git a/include/linux/cgroup.h b/include/linux/cgroup.h
+index 3c0b5b31a..69978ef42 100644
+--- a/include/linux/cgroup.h
++++ b/include/linux/cgroup.h
+@@ -464,6 +464,20 @@ extern spinlock_t css_set_lock;
+ 	rcu_dereference((task)->cgroups)
+ #endif
+ 
++/* Legacy slots retain their original offsets. */
++#ifdef CONFIG_BOSTON_PIDS_KABI
++struct cgroup_subsys_state **boston_pids_cset_slot(struct css_set *cset);
++#endif
++static inline struct cgroup_subsys_state **boston_cset_slot(struct css_set *cset,
++                                                            int id)
++{
++#ifdef CONFIG_BOSTON_PIDS_KABI
++	if (id == pids_cgrp_id)
++		return boston_pids_cset_slot(cset);
++#endif
++	return &cset->subsys[id];
++}
++
+ /**
+  * task_css_check - obtain css for (task, subsys) w/ extra access conds
+  * @task: the target task
+@@ -474,7 +488,7 @@ extern spinlock_t css_set_lock;
+  * synchronization rules are the same as task_css_set_check().
+  */
+ #define task_css_check(task, subsys_id, __c)				\
+-	task_css_set_check((task), (__c))->subsys[(subsys_id)]
++	(*boston_cset_slot(task_css_set_check((task), (__c)), (subsys_id)))
+ 
+ /**
+  * task_css_set - obtain a task's css_set
+@@ -542,7 +556,7 @@ task_get_css(struct task_struct *task, int subsys_id)
+ static inline bool task_css_is_root(struct task_struct *task, int subsys_id)
+ {
+ 	return task_css_check(task, subsys_id, true) ==
+-		init_css_set.subsys[subsys_id];
++		(*boston_cset_slot(&init_css_set, subsys_id));
+ }
+ 
+ static inline struct cgroup *task_cgroup(struct task_struct *task,
+diff --git a/include/linux/cgroup_subsys.h b/include/linux/cgroup_subsys.h
+index acb77dcff..9fbdff35a 100644
+--- a/include/linux/cgroup_subsys.h
++++ b/include/linux/cgroup_subsys.h
+@@ -53,7 +53,7 @@ SUBSYS(net_prio)
+ SUBSYS(hugetlb)
+ #endif
+ 
+-#if IS_ENABLED(CONFIG_CGROUP_PIDS)
++#if IS_ENABLED(CONFIG_CGROUP_PIDS) && !defined(BOSTON_LEGACY_ENUM)
+ SUBSYS(pids)
+ #endif
+ 
+diff --git a/init/Kconfig b/init/Kconfig
+index 0d6aeefcb..584fe5937 100644
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -1047,6 +1047,14 @@ config CGROUP_PIDS
+ 	  since the PIDs limit only affects a process's ability to fork, not to
+ 	  attach to a cgroup.
+ 
++config BOSTON_PIDS_KABI
++	bool "Boston experimental PIDs ABI extension"
++	depends on CGROUP_PIDS && ANDROID_KABI_RESERVE
++	default n
++	help
++	  Preserve the Boston seven-controller object layout while adding PIDs.
++	  Experimental; requires the original Boston controller configuration.
++
+ config CGROUP_RDMA
+ 	bool "RDMA controller"
+ 	help
+diff --git a/kernel/cgroup/cgroup-internal.h b/kernel/cgroup/cgroup-internal.h
+index 4307a0904..c5c1849f8 100644
+--- a/kernel/cgroup/cgroup-internal.h
++++ b/kernel/cgroup/cgroup-internal.h
+@@ -165,6 +165,9 @@ struct cgroup_mgctx {
+ #define DEFINE_CGROUP_MGCTX(name)						\
+ 	struct cgroup_mgctx name = CGROUP_MGCTX_INIT(name)
+ 
++struct cgroup_subsys_state __rcu **boston_cgrp_slot(struct cgroup *cgrp, int id);
++struct cgroup_root *boston_alloc_root(void);
++
+ extern struct mutex cgroup_mutex;
+ extern spinlock_t css_set_lock;
+ extern struct cgroup_subsys *cgroup_subsys[];
+@@ -177,10 +180,10 @@ extern struct list_head cgroup_roots;
+ /**
+  * for_each_subsys - iterate all enabled cgroup subsystems
+  * @ss: the iteration cursor
+- * @ssid: the index of @ss, CGROUP_SUBSYS_COUNT after reaching the end
++ * @ssid: the index of @ss, BOSTON_SUBSYS_COUNT after reaching the end
+  */
+ #define for_each_subsys(ss, ssid)					\
+-	for ((ssid) = 0; (ssid) < CGROUP_SUBSYS_COUNT &&		\
++	for ((ssid) = 0; (ssid) < BOSTON_SUBSYS_COUNT &&		\
+ 	     (((ss) = cgroup_subsys[ssid]) || true); (ssid)++)
+ 
+ static inline bool cgroup_is_dead(const struct cgroup *cgrp)
+diff --git a/kernel/cgroup/cgroup-v1.c b/kernel/cgroup/cgroup-v1.c
+index 3a5941c28..d55c041d3 100644
+--- a/kernel/cgroup/cgroup-v1.c
++++ b/kernel/cgroup/cgroup-v1.c
+@@ -1214,7 +1214,7 @@ static int cgroup1_root_to_use(struct fs_context *fc)
+ 	if (ctx->ns != &init_cgroup_ns)
+ 		return -EPERM;
+ 
+-	root = kzalloc(sizeof(*root), GFP_KERNEL);
++	root = boston_alloc_root();
+ 	if (!root)
+ 		return -ENOMEM;
+ 
+diff --git a/kernel/cgroup/cgroup.c b/kernel/cgroup/cgroup.c
+index d5be51d65..75a4acf59 100644
+--- a/kernel/cgroup/cgroup.c
++++ b/kernel/cgroup/cgroup.c
+@@ -161,6 +161,92 @@ static DEFINE_PER_CPU(struct cgroup_rstat_cpu, cgrp_dfl_root_rstat_cpu);
+ struct cgroup_root cgrp_dfl_root = { .cgrp.rstat_cpu = &cgrp_dfl_root_rstat_cpu };
+ EXPORT_SYMBOL_GPL(cgrp_dfl_root);
+ 
++/* Private tails share the lifetime of their owning allocation. */
++#ifdef CONFIG_BOSTON_PIDS_KABI
++struct boston_cset_tail {
++	struct cgroup_subsys_state *css;
++	struct list_head node;
++};
++struct boston_cgrp_tail {
++	struct cgroup_subsys_state __rcu *css;
++	struct list_head head;
++};
++static struct boston_cset_tail boston_init_cset_tail;
++static struct boston_cgrp_tail boston_dfl_tail;
++
++static struct boston_cset_tail *boston_cset_tail(struct css_set *cset)
++{
++	if (cset == &init_css_set)
++		return &boston_init_cset_tail;
++	return (void *)((char *)cset + sizeof(struct ext_css_set));
++}
++
++struct cgroup_subsys_state **boston_pids_cset_slot(struct css_set *cset)
++{
++	return &boston_cset_tail(cset)->css;
++}
++
++static struct boston_cgrp_tail *boston_cgrp_tail(struct cgroup *cgrp)
++{
++	if (cgrp == &cgrp_dfl_root.cgrp)
++		return &boston_dfl_tail;
++	if (!cgrp->level)
++		return (void *)((char *)cgrp->root + sizeof(struct cgroup_root));
++	return (void *)((char *)cgrp + struct_size(cgrp, ancestor_ids,
++						  cgrp->level + 1));
++}
++#endif
++
++struct cgroup_root *boston_alloc_root(void)
++{
++	size_t size = sizeof(struct cgroup_root);
++#ifdef CONFIG_BOSTON_PIDS_KABI
++	size += sizeof(struct boston_cgrp_tail);
++#endif
++	return kzalloc(size, GFP_KERNEL);
++}
++
++struct cgroup_subsys_state __rcu **boston_cgrp_slot(struct cgroup *cgrp, int id)
++{
++#ifdef CONFIG_BOSTON_PIDS_KABI
++	if (id == pids_cgrp_id)
++		return &boston_cgrp_tail(cgrp)->css;
++#endif
++	return &cgrp->subsys[id];
++}
++
++static struct list_head *boston_cset_node(struct css_set *cset, int id)
++{
++#ifdef CONFIG_BOSTON_PIDS_KABI
++	if (id == pids_cgrp_id)
++		return &boston_cset_tail(cset)->node;
++#endif
++	return &cset->e_cset_node[id];
++}
++
++static struct list_head *boston_cgrp_head(struct cgroup *cgrp, int id)
++{
++#ifdef CONFIG_BOSTON_PIDS_KABI
++	if (id == pids_cgrp_id)
++		return &boston_cgrp_tail(cgrp)->head;
++#endif
++	return &cgrp->e_csets[id];
++}
++
++static struct css_set *boston_node_cset(struct list_head *node, int id)
++{
++#ifdef CONFIG_BOSTON_PIDS_KABI
++	if (id == pids_cgrp_id) {
++		struct boston_cset_tail *tail = container_of(node,
++						struct boston_cset_tail, node);
++		if (tail == &boston_init_cset_tail)
++			return &init_css_set;
++		return (void *)((char *)tail - sizeof(struct ext_css_set));
++	}
++#endif
++	return container_of(node, struct css_set, e_cset_node[id]);
++}
++
+ /*
+  * The default hierarchy always exists but is hidden until mounted for the
+  * first time.  This is for backward compatibility.
+@@ -252,7 +338,7 @@ static int cgroup_addrm_files(struct cgroup_subsys_state *css,
+  */
+ bool cgroup_ssid_enabled(int ssid)
+ {
+-	if (CGROUP_SUBSYS_COUNT == 0)
++	if (BOSTON_SUBSYS_COUNT == 0)
+ 		return false;
+ 
+ 	return static_key_enabled(cgroup_subsys_enabled_key[ssid]);
+@@ -480,7 +566,7 @@ static struct cgroup_subsys_state *cgroup_css(struct cgroup *cgrp,
+ 					      struct cgroup_subsys *ss)
+ {
+ 	if (ss)
+-		return rcu_dereference_check(cgrp->subsys[ss->id],
++		return rcu_dereference_check((*boston_cgrp_slot(cgrp, ss->id)),
+ 					lockdep_is_held(&cgroup_mutex));
+ 	else
+ 		return &cgrp->self;
+@@ -565,7 +651,7 @@ struct cgroup_subsys_state *cgroup_e_css(struct cgroup *cgrp,
+ 		cgrp = cgroup_parent(cgrp);
+ 	} while (cgrp);
+ 
+-	return init_css_set.subsys[ss->id];
++	return (*boston_cset_slot(&init_css_set, ss->id));
+ }
+ 
+ /**
+@@ -594,7 +680,7 @@ struct cgroup_subsys_state *cgroup_get_e_css(struct cgroup *cgrp,
+ 		cgrp = cgroup_parent(cgrp);
+ 	} while (cgrp);
+ 
+-	css = init_css_set.subsys[ss->id];
++	css = (*boston_cset_slot(&init_css_set, ss->id));
+ 	css_get(css);
+ out_unlock:
+ 	rcu_read_unlock();
+@@ -654,7 +740,7 @@ struct cgroup_subsys_state *of_css(struct kernfs_open_file *of)
+ 	 * be and stay valid until the enclosing operation is complete.
+ 	 */
+ 	if (cft->ss)
+-		return rcu_dereference_raw(cgrp->subsys[cft->ss->id]);
++		return rcu_dereference_raw((*boston_cgrp_slot(cgrp, cft->ss->id)));
+ 	else
+ 		return &cgrp->self;
+ }
+@@ -663,28 +749,28 @@ EXPORT_SYMBOL_GPL(of_css);
+ /**
+  * for_each_css - iterate all css's of a cgroup
+  * @css: the iteration cursor
+- * @ssid: the index of the subsystem, CGROUP_SUBSYS_COUNT after reaching the end
++ * @ssid: the index of the subsystem, BOSTON_SUBSYS_COUNT after reaching the end
+  * @cgrp: the target cgroup to iterate css's of
+  *
+  * Should be called under cgroup_[tree_]mutex.
+  */
+ #define for_each_css(css, ssid, cgrp)					\
+-	for ((ssid) = 0; (ssid) < CGROUP_SUBSYS_COUNT; (ssid)++)	\
++	for ((ssid) = 0; (ssid) < BOSTON_SUBSYS_COUNT; (ssid)++)	\
+ 		if (!((css) = rcu_dereference_check(			\
+-				(cgrp)->subsys[(ssid)],			\
++				(*boston_cgrp_slot((cgrp), (ssid))),			\
+ 				lockdep_is_held(&cgroup_mutex)))) { }	\
+ 		else
+ 
+ /**
+  * for_each_e_css - iterate all effective css's of a cgroup
+  * @css: the iteration cursor
+- * @ssid: the index of the subsystem, CGROUP_SUBSYS_COUNT after reaching the end
++ * @ssid: the index of the subsystem, BOSTON_SUBSYS_COUNT after reaching the end
+  * @cgrp: the target cgroup to iterate css's of
+  *
+  * Should be called under cgroup_[tree_]mutex.
+  */
+ #define for_each_e_css(css, ssid, cgrp)					    \
+-	for ((ssid) = 0; (ssid) < CGROUP_SUBSYS_COUNT; (ssid)++)	    \
++	for ((ssid) = 0; (ssid) < BOSTON_SUBSYS_COUNT; (ssid)++)	    \
+ 		if (!((css) = cgroup_e_css_by_mask(cgrp,		    \
+ 						   cgroup_subsys[(ssid)]))) \
+ 			;						    \
+@@ -693,7 +779,7 @@ EXPORT_SYMBOL_GPL(of_css);
+ /**
+  * do_each_subsys_mask - filter for_each_subsys with a bitmask
+  * @ss: the iteration cursor
+- * @ssid: the index of @ss, CGROUP_SUBSYS_COUNT after reaching the end
++ * @ssid: the index of @ss, BOSTON_SUBSYS_COUNT after reaching the end
+  * @ss_mask: the bitmask
+  *
+  * The block will only run for cases where the ssid-th bit (1 << ssid) of
+@@ -701,11 +787,11 @@ EXPORT_SYMBOL_GPL(of_css);
+  */
+ #define do_each_subsys_mask(ss, ssid, ss_mask) do {			\
+ 	unsigned long __ss_mask = (ss_mask);				\
+-	if (!CGROUP_SUBSYS_COUNT) { /* to avoid spurious gcc warning */	\
++	if (!BOSTON_SUBSYS_COUNT) { /* to avoid spurious gcc warning */	\
+ 		(ssid) = 0;						\
+ 		break;							\
+ 	}								\
+-	for_each_set_bit(ssid, &__ss_mask, CGROUP_SUBSYS_COUNT) {	\
++	for_each_set_bit(ssid, &__ss_mask, BOSTON_SUBSYS_COUNT) {	\
+ 		(ss) = cgroup_subsys[ssid];				\
+ 		{
+ 
+@@ -946,6 +1032,16 @@ static unsigned long css_set_hash(struct cgroup_subsys_state *css[])
+ 	return key;
+ }
+ 
++static unsigned long boston_cset_hash(struct css_set *cset)
++{
++	struct cgroup_subsys_state *template[BOSTON_SUBSYS_COUNT];
++	int i;
++
++	for (i = 0; i < BOSTON_SUBSYS_COUNT; i++)
++		template[i] = *boston_cset_slot(cset, i);
++	return css_set_hash(template);
++}
++
+ void put_css_set_locked(struct css_set *cset)
+ {
+ 	struct cgrp_cset_link *link, *tmp_link;
+@@ -961,8 +1057,8 @@ void put_css_set_locked(struct css_set *cset)
+ 
+ 	/* This css_set is dead. unlink it and release cgroup and css refs */
+ 	for_each_subsys(ss, ssid) {
+-		list_del(&cset->e_cset_node[ssid]);
+-		css_put(cset->subsys[ssid]);
++		list_del(boston_cset_node(cset, ssid));
++		css_put((*boston_cset_slot(cset, ssid)));
+ 	}
+ 	hash_del(&cset->hlist);
+ 	css_set_count--;
+@@ -1000,14 +1096,16 @@ static bool compare_css_sets(struct css_set *cset,
+ {
+ 	struct cgroup *new_dfl_cgrp;
+ 	struct list_head *l1, *l2;
++	int i;
+ 
+ 	/*
+ 	 * On the default hierarchy, there can be csets which are
+ 	 * associated with the same set of cgroups but different csses.
+ 	 * Let's first ensure that csses match.
+ 	 */
+-	if (memcmp(template, cset->subsys, sizeof(cset->subsys)))
+-		return false;
++	for (i = 0; i < BOSTON_SUBSYS_COUNT; i++)
++		if (template[i] != *boston_cset_slot(cset, i))
++			return false;
+ 
+ 
+ 	/* @cset's domain should match the default cgroup's */
+@@ -1099,7 +1197,7 @@ static struct css_set *find_existing_css_set(struct css_set *old_cset,
+ 			 * @ss is not in this hierarchy, so we don't want
+ 			 * to change the css.
+ 			 */
+-			template[i] = old_cset->subsys[i];
++			template[i] = (*boston_cset_slot(old_cset, i));
+ 		}
+ 	}
+ 
+@@ -1194,7 +1292,7 @@ static void link_css_set(struct list_head *tmp_links, struct css_set *cset,
+ static struct css_set *find_css_set(struct css_set *old_cset,
+ 				    struct cgroup *cgrp)
+ {
+-	struct cgroup_subsys_state *template[CGROUP_SUBSYS_COUNT] = { };
++	struct cgroup_subsys_state *template[BOSTON_SUBSYS_COUNT] = { };
+ 	struct ext_css_set *ext_cset;
+ 	struct css_set *cset;
+ 	struct list_head tmp_links;
+@@ -1216,7 +1314,11 @@ static struct css_set *find_css_set(struct css_set *old_cset,
+ 	if (cset)
+ 		return cset;
+ 
+-	ext_cset = kzalloc(sizeof(*ext_cset), GFP_KERNEL);
++	ext_cset = kzalloc(sizeof(*ext_cset)
++#ifdef CONFIG_BOSTON_PIDS_KABI
++			  + sizeof(struct boston_cset_tail)
++#endif
++			  , GFP_KERNEL);
+ 	if (!ext_cset)
+ 		return NULL;
+ 	cset = &ext_cset->cset;
+@@ -1243,7 +1345,8 @@ static struct css_set *find_css_set(struct css_set *old_cset,
+ 
+ 	/* Copy the set of subsystem state objects generated in
+ 	 * find_existing_css_set() */
+-	memcpy(cset->subsys, template, sizeof(cset->subsys));
++	for (ssid = 0; ssid < BOSTON_SUBSYS_COUNT; ssid++)
++		*boston_cset_slot(cset, ssid) = template[ssid];
+ 
+ 	spin_lock_irq(&css_set_lock);
+ 	/* Add reference counts and links from the new css_set. */
+@@ -1260,14 +1363,14 @@ static struct css_set *find_css_set(struct css_set *old_cset,
+ 	css_set_count++;
+ 
+ 	/* Add @cset to the hash table */
+-	key = css_set_hash(cset->subsys);
++	key = boston_cset_hash(cset);
+ 	hash_add(css_set_table, &cset->hlist, key);
+ 
+ 	for_each_subsys(ss, ssid) {
+-		struct cgroup_subsys_state *css = cset->subsys[ssid];
++		struct cgroup_subsys_state *css = (*boston_cset_slot(cset, ssid));
+ 
+-		list_add_tail(&cset->e_cset_node[ssid],
+-			      &css->cgroup->e_csets[ssid]);
++		list_add_tail(boston_cset_node(cset, ssid),
++			      boston_cgrp_head(css->cgroup, ssid));
+ 		css_get(css);
+ 	}
+ 
+@@ -1781,7 +1884,8 @@ int rebind_subsystems(struct cgroup_root *dst_root, u16 ss_mask)
+ 		struct cgroup_root *src_root = ss->root;
+ 		struct cgroup *scgrp = &src_root->cgrp;
+ 		struct cgroup_subsys_state *css = cgroup_css(scgrp, ss);
+-		struct css_set *cset, *cset_pos;
++		struct css_set *cset;
++		struct list_head *node, *next;
+ 		struct css_task_iter *it;
+ 
+ 		WARN_ON(!css || cgroup_css(dcgrp, ss));
+@@ -1794,17 +1898,17 @@ int rebind_subsystems(struct cgroup_root *dst_root, u16 ss_mask)
+ 		}
+ 
+ 		/* rebind */
+-		RCU_INIT_POINTER(scgrp->subsys[ssid], NULL);
+-		rcu_assign_pointer(dcgrp->subsys[ssid], css);
++		RCU_INIT_POINTER((*boston_cgrp_slot(scgrp, ssid)), NULL);
++		rcu_assign_pointer((*boston_cgrp_slot(dcgrp, ssid)), css);
+ 		ss->root = dst_root;
+ 
+ 		spin_lock_irq(&css_set_lock);
+ 		css->cgroup = dcgrp;
+-		WARN_ON(!list_empty(&dcgrp->e_csets[ss->id]));
+-		list_for_each_entry_safe(cset, cset_pos, &scgrp->e_csets[ss->id],
+-					 e_cset_node[ss->id]) {
+-			list_move_tail(&cset->e_cset_node[ss->id],
+-				       &dcgrp->e_csets[ss->id]);
++		WARN_ON(!list_empty(boston_cgrp_head(dcgrp, ss->id)));
++		list_for_each_safe(node, next, boston_cgrp_head(scgrp, ss->id)) {
++			cset = boston_node_cset(node, ss->id);
++			list_move_tail(boston_cset_node(cset, ss->id),
++				       boston_cgrp_head(dcgrp, ss->id));
+ 			/*
+ 			 * all css_sets of scgrp together in same order to dcgrp,
+ 			 * patch in-flight iterators to preserve correct iteration.
+@@ -1813,8 +1917,8 @@ int rebind_subsystems(struct cgroup_root *dst_root, u16 ss_mask)
+ 			 * update it->cset_head is enough here.
+ 			 */
+ 			list_for_each_entry(it, &cset->task_iters, iters_node)
+-				if (it->cset_head == &scgrp->e_csets[ss->id])
+-					it->cset_head = &dcgrp->e_csets[ss->id];
++				if (it->cset_head == boston_cgrp_head(scgrp, ss->id))
++					it->cset_head = boston_cgrp_head(dcgrp, ss->id);
+ 		}
+ 		spin_unlock_irq(&css_set_lock);
+ 
+@@ -1963,7 +2067,7 @@ static void init_cgroup_housekeeping(struct cgroup *cgrp)
+ 	prev_cputime_init(&cgrp->prev_cputime);
+ 
+ 	for_each_subsys(ss, ssid)
+-		INIT_LIST_HEAD(&cgrp->e_csets[ssid]);
++		INIT_LIST_HEAD(boston_cgrp_head(cgrp, ssid));
+ 
+ 	init_waitqueue_head(&cgrp->offline_waitq);
+ 	INIT_WORK(&cgrp->release_agent_work, cgroup1_release_agent);
+@@ -2501,9 +2605,9 @@ struct task_struct *cgroup_taskset_next(struct cgroup_taskset *tset,
+ 			 * has its ->mg_dst_cset set.
+ 			 */
+ 			if (cset->mg_dst_cset)
+-				*dst_cssp = cset->mg_dst_cset->subsys[tset->ssid];
++				*dst_cssp = (*boston_cset_slot(cset->mg_dst_cset, tset->ssid));
+ 			else
+-				*dst_cssp = cset->subsys[tset->ssid];
++				*dst_cssp = (*boston_cset_slot(cset, tset->ssid));
+ 
+ 			return task;
+ 		}
+@@ -2807,7 +2911,7 @@ int cgroup_migrate_prepare_dst(struct cgroup_mgctx *mgctx)
+ 			put_css_set(dst_cset);
+ 
+ 		for_each_subsys(ss, ssid)
+-			if (src_cset->subsys[ssid] != dst_cset->subsys[ssid])
++			if ((*boston_cset_slot(src_cset, ssid)) != (*boston_cset_slot(dst_cset, ssid)))
+ 				mgctx->ss_mask |= 1 << ssid;
+ 	}
+ 
+@@ -3401,7 +3505,7 @@ static ssize_t cgroup_subtree_control_write(struct kernfs_open_file *of,
+ 			}
+ 			break;
+ 		} while_each_subsys_mask();
+-		if (ssid == CGROUP_SUBSYS_COUNT)
++		if (ssid == BOSTON_SUBSYS_COUNT)
+ 			return -EINVAL;
+ 	}
+ 
+@@ -4568,7 +4672,7 @@ static struct css_set *css_task_iter_next_css_set(struct css_task_iter *it)
+ 	}
+ 
+ 	if (it->ss) {
+-		cset = container_of(l, struct css_set, e_cset_node[it->ss->id]);
++		cset = boston_node_cset(l, it->ss->id);
+ 	} else {
+ 		link = list_entry(l, struct cgrp_cset_link, cset_link);
+ 		cset = link->cset;
+@@ -4731,7 +4835,7 @@ void css_task_iter_start(struct cgroup_subsys_state *css, unsigned int flags,
+ 	it->flags = flags;
+ 
+ 	if (it->ss)
+-		it->cset_pos = &css->cgroup->e_csets[css->ss->id];
++		it->cset_pos = boston_cgrp_head(css->cgroup, css->ss->id);
+ 	else
+ 		it->cset_pos = &css->cgroup->cset_links;
+ 
+@@ -5309,7 +5413,7 @@ static int online_css(struct cgroup_subsys_state *css)
+ 		ret = ss->css_online(css);
+ 	if (!ret) {
+ 		css->flags |= CSS_ONLINE;
+-		rcu_assign_pointer(css->cgroup->subsys[ss->id], css);
++		rcu_assign_pointer((*boston_cgrp_slot(css->cgroup, ss->id)), css);
+ 
+ 		atomic_inc(&css->online_cnt);
+ 		if (css->parent)
+@@ -5332,7 +5436,7 @@ static void offline_css(struct cgroup_subsys_state *css)
+ 		ss->css_offline(css);
+ 
+ 	css->flags &= ~CSS_ONLINE;
+-	RCU_INIT_POINTER(css->cgroup->subsys[ss->id], NULL);
++	RCU_INIT_POINTER((*boston_cgrp_slot(css->cgroup, ss->id)), NULL);
+ 
+ 	wake_up_all(&css->cgroup->offline_waitq);
+ }
+@@ -5413,11 +5517,17 @@ static struct cgroup *cgroup_create(struct cgroup *parent, const char *name,
+ 	struct cgroup *cgrp, *tcgrp;
+ 	struct kernfs_node *kn;
+ 	int level = parent->level + 1;
++	size_t size;
+ 	int ret;
+ 
+ 	/* allocate the cgroup and its ID, 0 is reserved for the root */
+-	cgrp = kzalloc(struct_size(cgrp, ancestor_ids, (level + 1)),
+-		       GFP_KERNEL);
++	size = struct_size(cgrp, ancestor_ids, (level + 1));
++#ifdef CONFIG_BOSTON_PIDS_KABI
++	if (size > SIZE_MAX - sizeof(struct boston_cgrp_tail))
++		return ERR_PTR(-ENOMEM);
++	size += sizeof(struct boston_cgrp_tail);
++#endif
++	cgrp = kzalloc(size, GFP_KERNEL);
+ 	if (!cgrp)
+ 		return ERR_PTR(-ENOMEM);
+ 
+@@ -5439,11 +5549,11 @@ static struct cgroup *cgroup_create(struct cgroup *parent, const char *name,
+ 	}
+ 	cgrp->kn = kn;
+ 
++	cgrp->level = level;
+ 	init_cgroup_housekeeping(cgrp);
+ 
+ 	cgrp->self.parent = &parent->self;
+ 	cgrp->root = root;
+-	cgrp->level = level;
+ 
+ 	ret = psi_cgroup_alloc(cgrp);
+ 	if (ret)
+@@ -5841,7 +5951,7 @@ static void __init cgroup_init_subsys(struct cgroup_subsys *ss, bool early)
+ 	 * pointer to this state - since the subsystem is
+ 	 * newly registered, all tasks and hence the
+ 	 * init_css_set is in the subsystem's root cgroup. */
+-	init_css_set.subsys[ss->id] = css;
++	(*boston_cset_slot(&init_css_set, ss->id)) = css;
+ 
+ 	have_fork_callback |= (bool)ss->fork << ss->id;
+ 	have_exit_callback |= (bool)ss->exit << ss->id;
+@@ -5906,7 +6016,22 @@ int __init cgroup_init(void)
+ 	struct cgroup_subsys *ss;
+ 	int ssid;
+ 
+-	BUILD_BUG_ON(CGROUP_SUBSYS_COUNT > 16);
++	BUILD_BUG_ON(BOSTON_SUBSYS_COUNT > 16);
++#ifdef CONFIG_BOSTON_PIDS_KABI
++	BUILD_BUG_ON(CGROUP_SUBSYS_COUNT != 7);
++	BUILD_BUG_ON(cpuset_cgrp_id != 0 || cpu_cgrp_id != 1 ||
++		     cpuacct_cgrp_id != 2 || io_cgrp_id != 3 ||
++		     memory_cgrp_id != 4 || freezer_cgrp_id != 5 ||
++		     net_prio_cgrp_id != 6);
++	BUILD_BUG_ON(sizeof(struct css_set) != 408);
++	BUILD_BUG_ON(sizeof(struct ext_css_set) != 440);
++	BUILD_BUG_ON(sizeof(struct cgroup) != 2752);
++	BUILD_BUG_ON(sizeof(struct cgroup_root) != 6968);
++	BUILD_BUG_ON(sizeof(struct ext_css_set) % __alignof__(struct boston_cset_tail));
++	BUILD_BUG_ON(sizeof(struct cgroup_root) % __alignof__(struct boston_cgrp_tail));
++	BUILD_BUG_ON(sizeof(struct cgroup) % __alignof__(struct boston_cgrp_tail));
++	BUILD_BUG_ON(sizeof(u64) % __alignof__(struct boston_cgrp_tail));
++#endif
+ 	BUG_ON(cgroup_init_cftypes(NULL, cgroup_base_files));
+ 	BUG_ON(cgroup_init_cftypes(NULL, cgroup1_base_files));
+ 
+@@ -5927,7 +6052,7 @@ int __init cgroup_init(void)
+ 	 * it during init.
+ 	 */
+ 	hash_add(css_set_table, &init_css_set.hlist,
+-		 css_set_hash(init_css_set.subsys));
++		 boston_cset_hash(&init_css_set));
+ 
+ 	BUG_ON(cgroup_setup_root(&cgrp_dfl_root, 0));
+ 
+@@ -5936,7 +6061,7 @@ int __init cgroup_init(void)
+ 	for_each_subsys(ss, ssid) {
+ 		if (ss->early_init) {
+ 			struct cgroup_subsys_state *css =
+-				init_css_set.subsys[ss->id];
++				(*boston_cset_slot(&init_css_set, ss->id));
+ 
+ 			css->id = cgroup_idr_alloc(&ss->css_idr, css, 1, 2,
+ 						   GFP_KERNEL);
+@@ -5945,8 +6070,8 @@ int __init cgroup_init(void)
+ 			cgroup_init_subsys(ss, false);
+ 		}
+ 
+-		list_add_tail(&init_css_set.e_cset_node[ssid],
+-			      &cgrp_dfl_root.cgrp.e_csets[ssid]);
++		list_add_tail(boston_cset_node(&init_css_set, ssid),
++			      boston_cgrp_head(&cgrp_dfl_root.cgrp, ssid));
+ 
+ 		/*
+ 		 * Setting dfl_root subsys_mask needs to consider the
+@@ -5981,17 +6106,17 @@ int __init cgroup_init(void)
+ 		}
+ 
+ 		if (ss->bind)
+-			ss->bind(init_css_set.subsys[ssid]);
++			ss->bind((*boston_cset_slot(&init_css_set, ssid)));
+ 
+ 		mutex_lock(&cgroup_mutex);
+-		css_populate_dir(init_css_set.subsys[ssid]);
++		css_populate_dir((*boston_cset_slot(&init_css_set, ssid)));
+ 		mutex_unlock(&cgroup_mutex);
+ 	}
+ 
+ 	/* init_css_set.subsys[] has been updated, re-hash */
+ 	hash_del(&init_css_set.hlist);
+ 	hash_add(css_set_table, &init_css_set.hlist,
+-		 css_set_hash(init_css_set.subsys));
++		 boston_cset_hash(&init_css_set));
+ 
+ 	WARN_ON(sysfs_create_mount_point(fs_kobj, "cgroup"));
+ 	WARN_ON(register_filesystem(&cgroup_fs_type));
+diff --git a/kernel/cgroup/debug.c b/kernel/cgroup/debug.c
+index 80aa3f027..9efbb0844 100644
+--- a/kernel/cgroup/debug.c
++++ b/kernel/cgroup/debug.c
+@@ -61,7 +61,7 @@ static int current_css_set_read(struct seq_file *seq, void *v)
+ 	 * Print the css'es stored in the current css_set.
+ 	 */
+ 	for_each_subsys(ss, i) {
+-		css = cset->subsys[ss->id];
++		css = (*boston_cset_slot(cset, ss->id));
+ 		if (!css)
+ 			continue;
+ 		seq_printf(seq, "%2d: %-4s\t- %p[%d]\n", ss->id, ss->name,
+@@ -214,7 +214,7 @@ static int cgroup_subsys_states_read(struct seq_file *seq, void *v)
+ 		return -ENODEV;
+ 
+ 	for_each_subsys(ss, i) {
+-		css = rcu_dereference_check(cgrp->subsys[ss->id], true);
++		css = rcu_dereference_check((*boston_cgrp_slot(cgrp, ss->id)), true);
+ 		if (!css)
+ 			continue;
+ 
+diff --git a/kernel/cgroup/pids.c b/kernel/cgroup/pids.c
+index 511af87f6..d4f2986b2 100644
+--- a/kernel/cgroup/pids.c
++++ b/kernel/cgroup/pids.c
+@@ -222,7 +222,7 @@ static int pids_can_fork(struct task_struct *task, struct css_set *cset)
+ 	int err;
+ 
+ 	if (cset)
+-		css = cset->subsys[pids_cgrp_id];
++		css = (*boston_cset_slot(cset, pids_cgrp_id));
+ 	else
+ 		css = task_css_check(current, pids_cgrp_id, true);
+ 	pids = css_pids(css);
+@@ -245,7 +245,7 @@ static void pids_cancel_fork(struct task_struct *task, struct css_set *cset)
+ 	struct pids_cgroup *pids;
+ 
+ 	if (cset)
+-		css = cset->subsys[pids_cgrp_id];
++		css = (*boston_cset_slot(cset, pids_cgrp_id));
+ 	else
+ 		css = task_css_check(current, pids_cgrp_id, true);
+ 	pids = css_pids(css);
