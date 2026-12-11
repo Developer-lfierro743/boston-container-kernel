@@ -1,0 +1,33 @@
+name: Hybrid Builder Preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Verify runner resources
+        run: |
+          echo "=== CPU ==="
+          nproc
+          echo "=== Memory ==="
+          free -h
+          echo "=== Storage ==="
+          df -h /
+          echo "=== Swap ==="
+          swapon --show
+
+      - name: Verify private repository access
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          gh api \
+            repos/Developer-lfierro743/boston-container-gki \
+            --silent
+          echo "Private repository authentication successful."
