@@ -153,7 +153,7 @@ jobs:
               ps -eo pid,ppid,stat,etime,time,comm,rss,%mem,%cpu                 --sort=-rss | sed -n '1,12p'
 
               echo "============================"
-              sleep 15
+              sleep 30
             done
           ) > >(tee "$GITHUB_WORKSPACE/dist/resources.log") 2>&1 &
 
@@ -165,9 +165,9 @@ jobs:
           BUILD_CONFIG=common/build.config.gki.aarch64 \
           BUILD_CONFIG_FRAGMENTS=build.config.boston \
           DIST_DIR="$GITHUB_WORKSPACE/dist" \
-          bash build/build.sh \
+          nice -n 10 ionice -c 2 -n 7 bash build/build.sh \
             -j2 \
-            'LD=ld.lld --threads=2' \
+            'LD=ld.lld --threads=1' \
             2>&1 | tee "$GITHUB_WORKSPACE/dist/build.log"
 
       - name: Collect build metadata
