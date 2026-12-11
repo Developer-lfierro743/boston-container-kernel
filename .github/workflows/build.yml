@@ -128,19 +128,37 @@ jobs:
           set -o pipefail
 
           (
+            set +e
+
             while true; do
+              echo "===== RESOURCE MONITOR ====="
               date -u
               free -h
               swapon --show
               df -h /
-              ps -eo pid,comm,rss,%mem,%cpu \
-                --sort=-rss | head -10
-              sleep 30
+
+              echo "--- Memory pressure ---"
+              cat /proc/pressure/memory
+
+              echo "--- CPU pressure ---"
+              cat /proc/pressure/cpu
+
+              echo "--- IO pressure ---"
+              cat /proc/pressure/io
+
+              echo "--- VM statistics ---"
+              vmstat 1 2
+
+              echo "--- Largest processes ---"
+              ps -eo pid,ppid,stat,etime,time,comm,rss,%mem,%cpu                 --sort=-rss | sed -n '1,12p'
+
+              echo "============================"
+              sleep 15
             done
-          ) > >(tee dist/resources.log) 2>&1 &
+          ) > >(tee "$GITHUB_WORKSPACE/dist/resources.log") 2>&1 &
 
           MONITOR_PID=$!
-          trap 'kill "$MONITOR_PID" 2>/dev/null || true' EXIT
+          trap 'kill "$MONITOR_PID" 2>/dev/null || true; wait "$MONITOR_PID" 2>/dev/null || true' EXIT
 
           cd aosp
 
@@ -148,8 +166,8 @@ jobs:
           BUILD_CONFIG_FRAGMENTS=build.config.boston \
           DIST_DIR="$GITHUB_WORKSPACE/dist" \
           bash build/build.sh \
-            -j4 \
-            'LD=ld.lld --threads=1' \
+            -j2 \
+            'LD=ld.lld --threads=2' \
             2>&1 | tee "$GITHUB_WORKSPACE/dist/build.log"
 
       - name: Collect build metadata
