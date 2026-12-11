@@ -1,0 +1,76 @@
+diff --git a/include/linux/android_kabi.h b/include/linux/android_kabi.h
+index 02ba25dbf..6e2d57f26 100644
+--- a/include/linux/android_kabi.h
++++ b/include/linux/android_kabi.h
+@@ -134,4 +134,13 @@
+ 	_ANDROID_KABI_REPLACE(_ANDROID_KABI_RESERVE(number), struct{ _new1; _new2; })
+ 
+ 
++/*
++ * Replace two adjacent reserved 64-bit slots with one member.
++ * Preserve the original declarations for genksyms.
++ */
++#define BOSTON_KABI_USE_PAIR(n1, n2, member) \
++        _ANDROID_KABI_REPLACE( \
++                _ANDROID_KABI_RESERVE(n1); \
++                _ANDROID_KABI_RESERVE(n2), member)
++
+ #endif /* _ANDROID_KABI_H */
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+index 331ec7988..169f398ef 100644
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -967,9 +967,9 @@ struct task_struct {
+ 
+ 	struct nameidata		*nameidata;
+ 
+-#ifdef CONFIG_SYSVIPC
+-	struct sysv_sem			sysvsem;
+-	struct sysv_shm			sysvshm;
++#if defined(CONFIG_SYSVIPC) && !defined(CONFIG_ANDROID_KABI_RESERVE)
++	struct sysv_sem sysvsem;
++	struct sysv_shm sysvshm;
+ #endif
+ #ifdef CONFIG_DETECT_HUNG_TASK
+ 	unsigned long			last_switch_count;
+@@ -1378,9 +1378,14 @@ struct task_struct {
+ 	/* PF_IO_WORKER */
+ 	ANDROID_KABI_USE(1, void *pf_io_worker);
+ 
++#if defined(CONFIG_SYSVIPC) && defined(CONFIG_ANDROID_KABI_RESERVE)
++	ANDROID_KABI_USE(2, struct sysv_sem sysvsem);
++	BOSTON_KABI_USE_PAIR(3, 4, struct sysv_shm sysvshm);
++#else
+ 	ANDROID_KABI_RESERVE(2);
+ 	ANDROID_KABI_RESERVE(3);
+ 	ANDROID_KABI_RESERVE(4);
++#endif
+ 	ANDROID_KABI_RESERVE(5);
+ 	ANDROID_KABI_RESERVE(6);
+ 	ANDROID_KABI_RESERVE(7);
+diff --git a/include/linux/sched/user.h b/include/linux/sched/user.h
+index 6d63a5260..18ef33690 100644
+--- a/include/linux/sched/user.h
++++ b/include/linux/sched/user.h
+@@ -21,7 +21,7 @@ struct user_struct {
+ #ifdef CONFIG_EPOLL
+ 	atomic_long_t epoll_watches; /* The number of file descriptors currently watched */
+ #endif
+-#ifdef CONFIG_POSIX_MQUEUE
++#if defined(CONFIG_POSIX_MQUEUE) && !defined(CONFIG_ANDROID_KABI_RESERVE)
+ 	/* protected by mq_lock	*/
+ 	unsigned long mq_bytes;	/* How many bytes can be allocated to mqueue? */
+ #endif
+@@ -44,7 +44,12 @@ struct user_struct {
+ 	/* Miscellaneous per-user rate limit */
+ 	struct ratelimit_state ratelimit;
+ 
++#if defined(CONFIG_POSIX_MQUEUE) && defined(CONFIG_ANDROID_KABI_RESERVE)
++	/* protected by mq_lock */
++	ANDROID_KABI_USE(1, unsigned long mq_bytes);
++#else
+ 	ANDROID_KABI_RESERVE(1);
++#endif
+ 	ANDROID_KABI_RESERVE(2);
+ 	ANDROID_OEM_DATA_ARRAY(1, 2);
+ };

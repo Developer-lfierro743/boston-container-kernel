@@ -1,4 +1,4 @@
-# Boston stock GKI baseline.
+# Boston Container Kernel RC1.
 # Loaded after Google's official GKI configuration.
 
 HERMETIC_TOOLCHAIN=1
@@ -11,10 +11,23 @@ KMI_ENFORCED=1
 function boston_stock_config() {
     cp "${ROOT_DIR}/boston-stock.config" "${OUT_DIR}/.config"
 
+    for option in SYSVIPC POSIX_MQUEUE IPC_NS PID_NS; do
+        "${ROOT_DIR}/${KERNEL_DIR}/scripts/config" \
+            --file "${OUT_DIR}/.config" \
+            --enable "$option" || return 1
+    done
+
     (cd "${ROOT_DIR}/${KERNEL_DIR}" &&
         make "${TOOL_ARGS[@]}" \
         O="${OUT_DIR}" \
-        "${MAKE_ARGS[@]}" olddefconfig)
+        "${MAKE_ARGS[@]}" olddefconfig) || return 1
+
+    for option in SYSVIPC POSIX_MQUEUE IPC_NS PID_NS; do
+        grep -qx "CONFIG_${option}=y" "${OUT_DIR}/.config" || {
+            echo "ERROR: CONFIG_${option} was not enabled"
+            return 1
+        }
+    done
 }
 
 POST_DEFCONFIG_CMDS="check_defconfig && boston_stock_config"
