@@ -1,74 +1,109 @@
 #!/usr/bin/env python3
+"""Convert native pahole reports into baseline layout JSON."""
 
-import sys
+import argparse
 import json
-from elftools.elf.elffile import ELFFile
+import re
+import sys
+from pathlib import Path
 
-targets = {
+TARGETS = (
     "module",
     "task_struct",
     "user_struct",
+    "nsproxy",
     "cgroup",
     "cgroup_root",
     "css_set",
-    "nsproxy",
     "ipc_namespace",
-}
+)
 
-layouts = {}
+REQUIRED = set(TARGETS) - {"ipc_namespace"}
 
-with open(sys.argv[1], "rb") as f:
-    elf = ELFFile(f)
-    dwarf = elf.get_dwarf_info()
+SIZE = re.compile(r"/\*\s*size:\s*(\d+)")
+MEMBER = re.compile(
+    r"^\s*(.*?)\s*/\*\s*(\d+)"
+    r"(?::\s*(\d+))?\s+(\d+)\s*\*/"
+)
 
-    for cu in dwarf.iter_CUs():
-        for die in cu.iter_DIEs():
-            if die.tag != "DW_TAG_structure_type":
-                continue
+def extract(path, name):
+    text = path.read_text(errors="replace")
+    sizes = SIZE.findall(text)
 
-            attrs = die.attributes
+    if not sizes:
+        raise ValueError(f"{name}: structure size not found")
 
-            if "DW_AT_name" not in attrs:
-                continue
+    members = []
 
-            name = attrs["DW_AT_name"].value.decode(
-                errors="replace"
-            )
+    for line in text.splitlines():
+        match = MEMBER.match(line)
 
-            if name not in targets:
-                continue
+        if not match:
+            continue
 
-            if "DW_AT_byte_size" not in attrs:
-                continue
+        declaration, offset, bit_offset, size = match.groups()
 
-            members = []
+        members.append({
+            "declaration": declaration.strip(),
+            "offset": int(offset),
+            "size": int(size),
+            "bit_offset": (
+                int(bit_offset)
+                if bit_offset is not None else None
+            ),
+        })
 
-            for child in die.iter_children():
-                if child.tag != "DW_TAG_member":
-                    continue
+    if not members:
+        raise ValueError(f"{name}: no member offsets found")
 
-                a = child.attributes
-                member = a.get("DW_AT_name")
-                offset = a.get("DW_AT_data_member_location")
+    return {
+        "size": int(sizes[-1]),
+        "members": members,
+        "source": "pahole",
+        "raw_layout": text,
+    }
 
-                members.append({
-                    "name": member.value.decode(
-                        errors="replace"
-                    ) if member else "<anonymous>",
-                    "offset": offset.value
-                    if offset and isinstance(offset.value, int)
-                    else None,
-                })
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("reports", type=Path)
+    args = parser.parse_args()
 
-            layout = {
-                "size": attrs["DW_AT_byte_size"].value,
-                "members": members,
-            }
+    layouts = {}
+    missing = []
 
-            variants = layouts.setdefault(name, [])
+    for name in TARGETS:
+        path = args.reports / f"{name}.txt"
 
-            if layout not in variants:
-                variants.append(layout)
+        if not path.is_file() or not path.stat().st_size:
+            missing.append(name)
+            continue
 
-json.dump(layouts, sys.stdout, indent=2)
-print()
+        layout = extract(path, name)
+        layouts[name] = [layout]
+
+        print(
+            f"{name}: {layout['size']} bytes, "
+            f"{len(layout['members'])} member records",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    required_missing = REQUIRED.intersection(missing)
+
+    if required_missing:
+        raise SystemExit(
+            f"Missing required layouts: "
+            f"{sorted(required_missing)}"
+        )
+
+    print(
+        f"Extracted {len(layouts)} structures",
+        file=sys.stderr,
+        flush=True,
+    )
+
+    json.dump(layouts, sys.stdout, indent=2)
+    print()
+
+if __name__ == "__main__":
+    main()

@@ -67,6 +67,13 @@ jobs:
               > "abi-results/$structure.txt"
           done
 
+      - name: Upload native structure layouts
+        uses: actions/upload-artifact@v4
+        with:
+          name: boston-native-layouts
+          path: abi-results/
+          retention-days: 30
+
       - name: Generate compiled ABI XML
         id: compiled_abi
         run: |
@@ -113,7 +120,7 @@ jobs:
       - name: Extract baseline layout JSON
         run: |
           /usr/bin/python3 scripts/extract-kernel-layouts.py \
-            kernel-build/vmlinux \
+            abi-results \
             > abi-results/baseline-layouts.json
 
           /usr/bin/python3 -m json.tool \
