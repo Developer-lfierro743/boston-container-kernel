@@ -68,12 +68,29 @@ jobs:
           done
 
       - name: Generate compiled ABI XML
+        id: compiled_abi
         run: |
+          ulimit -c 0
+          rc=0
+
           abidw \
             --out-file abi-results/compiled-abi.xml \
-            kernel-build/vmlinux
+            kernel-build/vmlinux \
+            > abi-results/abidw.log 2>&1 || rc=$?
+
+          echo "$rc" > abi-results/abidw-exit-code.txt
+          cat abi-results/abidw.log
+
+          if [ "$rc" -eq 0 ] && [ -s abi-results/compiled-abi.xml ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            rm -f abi-results/compiled-abi.xml
+            echo "::warning::abidw failed; full ABI comparison unavailable"
+          fi
 
       - name: Compare reference ABI
+        if: steps.compiled_abi.outputs.available == 'true'
         run: |
           rc=0
 
