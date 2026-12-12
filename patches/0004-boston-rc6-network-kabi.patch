@@ -1,0 +1,470 @@
+diff --git a/include/linux/netfilter.h b/include/linux/netfilter.h
+--- a/include/linux/netfilter.h
++++ b/include/linux/netfilter.h
+@@ -196,6 +196,19 @@
+ int nf_hook_slow(struct sk_buff *skb, struct nf_hook_state *state,
+ 		 const struct nf_hook_entries *e, unsigned int i);
+ 
++#ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
++#ifdef CONFIG_BOSTON_NETWORK_KABI
++struct nf_hook_entries __rcu **
++boston_bridge_hooks(const struct net *net);
++#else
++static inline struct nf_hook_entries __rcu **
++boston_bridge_hooks(const struct net *net)
++{
++	return (struct nf_hook_entries __rcu **)net->nf.hooks_bridge;
++}
++#endif
++#endif
++
+ void nf_hook_slow_list(struct list_head *head, struct nf_hook_state *state,
+ 		       const struct nf_hook_entries *e);
+ /**
+@@ -237,7 +250,7 @@
+ 		break;
+ 	case NFPROTO_BRIDGE:
+ #ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
+-		hook_head = rcu_dereference(net->nf.hooks_bridge[hook]);
++		hook_head = rcu_dereference(boston_bridge_hooks(net)[hook]);
+ #endif
+ 		break;
+ 	default:
+diff --git a/include/linux/skbuff.h b/include/linux/skbuff.h
+--- a/include/linux/skbuff.h
++++ b/include/linux/skbuff.h
+@@ -4217,7 +4217,7 @@
+ 
+ #ifdef CONFIG_SKB_EXTENSIONS
+ enum skb_ext_id {
+-#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER) && !defined(CONFIG_BOSTON_NETWORK_KABI)
+ 	SKB_EXT_BRIDGE_NF,
+ #endif
+ #ifdef CONFIG_XFRM
+@@ -4229,6 +4229,11 @@
+ #if IS_ENABLED(CONFIG_MPTCP)
+ 	SKB_EXT_MPTCP,
+ #endif
++#ifdef CONFIG_BOSTON_NETWORK_KABI
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER) && !defined(__GENKSYMS__)
++	SKB_EXT_BRIDGE_NF,
++#endif
++#endif
+ 	SKB_EXT_NUM, /* must be last */
+ };
+ 
+@@ -4244,8 +4249,15 @@
+  */
+ struct skb_ext {
+ 	refcount_t refcnt;
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && IS_ENABLED(CONFIG_BRIDGE_NETFILTER) && !defined(__GENKSYMS__)
++	u8 offset[SKB_EXT_NUM - 1];
++#else
+ 	u8 offset[SKB_EXT_NUM]; /* in chunks of 8 bytes */
++#endif
+ 	u8 chunks;		/* same */
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && IS_ENABLED(CONFIG_BRIDGE_NETFILTER) && !defined(__GENKSYMS__)
++	u8 bridge_offset;
++#endif
+ 	char data[] __aligned(8);
+ };
+ 
+@@ -4281,9 +4293,31 @@
+ 	__skb_ext_copy(dst, src);
+ }
+ 
++static inline u8 skb_ext_offset(const struct skb_ext *ext,
++			       enum skb_ext_id id)
++{
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++	if (id == SKB_EXT_BRIDGE_NF)
++		return ext->bridge_offset;
++#endif
++	return ext->offset[id];
++}
++
++static inline void skb_ext_set_offset(struct skb_ext *ext,
++				      enum skb_ext_id id, u8 offset)
++{
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++	if (id == SKB_EXT_BRIDGE_NF) {
++		ext->bridge_offset = offset;
++		return;
++	}
++#endif
++	ext->offset[id] = offset;
++}
++
+ static inline bool __skb_ext_exist(const struct skb_ext *ext, enum skb_ext_id i)
+ {
+-	return !!ext->offset[i];
++	return !!skb_ext_offset(ext, i);
+ }
+ 
+ static inline bool skb_ext_exist(const struct sk_buff *skb, enum skb_ext_id id)
+@@ -4302,7 +4336,7 @@
+ 	if (skb_ext_exist(skb, id)) {
+ 		struct skb_ext *ext = skb->extensions;
+ 
+-		return (void *)ext + (ext->offset[id] << 3);
++		return (void *)ext + (skb_ext_offset(ext, id) << 3);
+ 	}
+ 
+ 	return NULL;
+diff --git a/include/net/netfilter/nf_conntrack.h b/include/net/netfilter/nf_conntrack.h
+--- a/include/net/netfilter/nf_conntrack.h
++++ b/include/net/netfilter/nf_conntrack.h
+@@ -72,7 +72,8 @@
+ 	/* jiffies32 when this ct is considered dead */
+ 	u32 timeout;
+ 
+-#ifdef CONFIG_NF_CONNTRACK_ZONES
++#if defined(CONFIG_NF_CONNTRACK_ZONES) && \
++    !(defined(CONFIG_BOSTON_NETWORK_KABI) && defined(__GENKSYMS__))
+ 	struct nf_conntrack_zone zone;
+ #endif
+ 	/* XXX should I move this to the tail ? - Y.K */
+diff --git a/include/net/netns/netfilter.h b/include/net/netns/netfilter.h
+--- a/include/net/netns/netfilter.h
++++ b/include/net/netns/netfilter.h
+@@ -23,7 +23,7 @@
+ #ifdef CONFIG_NETFILTER_FAMILY_ARP
+ 	struct nf_hook_entries __rcu *hooks_arp[NF_ARP_NUMHOOKS];
+ #endif
+-#ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
++#if defined(CONFIG_NETFILTER_FAMILY_BRIDGE) && !defined(CONFIG_BOSTON_NETWORK_KABI)
+ 	struct nf_hook_entries __rcu *hooks_bridge[NF_INET_NUMHOOKS];
+ #endif
+ #if IS_ENABLED(CONFIG_NF_DEFRAG_IPV4)
+diff --git a/net/bridge/br_device.c b/net/bridge/br_device.c
+--- a/net/bridge/br_device.c
++++ b/net/bridge/br_device.c
+@@ -232,7 +232,7 @@
+ 	br_opt_toggle(br, BROPT_MTU_SET_BY_USER, true);
+ #if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
+ 	/* remember the MTU in the rtable for PMTU */
+-	dst_metric_set(&br->fake_rtable.dst, RTAX_MTU, new_mtu);
++	dst_metric_set(&br_fake_rtable(br)->dst, RTAX_MTU, new_mtu);
+ #endif
+ 
+ 	return 0;
+diff --git a/net/bridge/br_if.c b/net/bridge/br_if.c
+--- a/net/bridge/br_if.c
++++ b/net/bridge/br_if.c
+@@ -447,7 +447,7 @@
+ 	struct net_device *dev;
+ 	int res;
+ 
+-	dev = alloc_netdev(sizeof(struct net_bridge), name, NET_NAME_UNKNOWN,
++	dev = alloc_netdev(BR_PRIVATE_SIZE, name, NET_NAME_UNKNOWN,
+ 			   br_dev_setup);
+ 
+ 	if (!dev)
+diff --git a/net/bridge/br_input.c b/net/bridge/br_input.c
+--- a/net/bridge/br_input.c
++++ b/net/bridge/br_input.c
+@@ -223,7 +223,7 @@
+ 		goto frame_finish;
+ #endif
+ 
+-	e = rcu_dereference(net->nf.hooks_bridge[NF_BR_PRE_ROUTING]);
++	e = rcu_dereference(boston_bridge_hooks(net)[NF_BR_PRE_ROUTING]);
+ 	if (!e)
+ 		goto frame_finish;
+ 
+diff --git a/net/bridge/br_netfilter_hooks.c b/net/bridge/br_netfilter_hooks.c
+--- a/net/bridge/br_netfilter_hooks.c
++++ b/net/bridge/br_netfilter_hooks.c
+@@ -1020,7 +1020,7 @@
+ 	unsigned int i;
+ 	int ret;
+ 
+-	e = rcu_dereference(net->nf.hooks_bridge[hook]);
++	e = rcu_dereference(boston_bridge_hooks(net)[hook]);
+ 	if (!e)
+ 		return okfn(net, sk, skb);
+ 
+diff --git a/net/bridge/br_netlink.c b/net/bridge/br_netlink.c
+--- a/net/bridge/br_netlink.c
++++ b/net/bridge/br_netlink.c
+@@ -1695,7 +1695,7 @@
+ 
+ struct rtnl_link_ops br_link_ops __read_mostly = {
+ 	.kind			= "bridge",
+-	.priv_size		= sizeof(struct net_bridge),
++	.priv_size		= BR_PRIVATE_SIZE,
+ 	.setup			= br_dev_setup,
+ 	.maxtype		= IFLA_BR_MAX,
+ 	.policy			= br_policy,
+diff --git a/net/bridge/br_nf_core.c b/net/bridge/br_nf_core.c
+--- a/net/bridge/br_nf_core.c
++++ b/net/bridge/br_nf_core.c
+@@ -67,11 +67,22 @@
+  */
+ void br_netfilter_rtable_init(struct net_bridge *br)
+ {
+-	struct rtable *rt = &br->fake_rtable;
++	struct rtable *rt = br_fake_rtable(br);
++
++#ifdef CONFIG_BOSTON_NETWORK_KABI
++	BUILD_BUG_ON(sizeof(struct net_bridge) != 1544);
++	BUILD_BUG_ON(sizeof(struct net_bridge_port) != 672);
++	BUILD_BUG_ON(sizeof(struct br_input_skb_cb) != 16);
++	BUILD_BUG_ON(sizeof(struct rtable) != 176);
++	BUILD_BUG_ON(sizeof(struct rt6_info) != 240);
++	BUILD_BUG_ON(offsetof(struct boston_bridge_private, bridge) != 0);
++	BUILD_BUG_ON(offsetof(struct boston_bridge_private, fake_rtable) <
++		     sizeof(struct net_bridge));
++#endif
+ 
+ 	atomic_set(&rt->dst.__refcnt, 1);
+ 	rt->dst.dev = br->dev;
+-	dst_init_metrics(&rt->dst, br->metrics, false);
++	dst_init_metrics(&rt->dst, br_fake_metrics(br), false);
+ 	dst_metric_set(&rt->dst, RTAX_MTU, br->dev->mtu);
+ 	rt->dst.flags	= DST_NOXFRM | DST_FAKE_RTABLE;
+ 	rt->dst.ops = &fake_dst_ops;
+diff --git a/net/bridge/br_private.h b/net/bridge/br_private.h
+--- a/net/bridge/br_private.h
++++ b/net/bridge/br_private.h
+@@ -395,7 +395,7 @@
+ #endif
+ 
+ 	struct rhashtable		fdb_hash_tbl;
+-#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER) && !defined(CONFIG_BOSTON_NETWORK_KABI)
+ 	union {
+ 		struct rtable		fake_rtable;
+ 		struct rt6_info		fake_rt6_info;
+@@ -486,6 +486,49 @@
+ #endif
+ };
+ 
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++struct boston_bridge_private {
++	struct net_bridge bridge;
++	union {
++		struct rtable fake_rtable;
++		struct rt6_info fake_rt6_info;
++	};
++	u32 metrics[RTAX_MAX];
++};
++
++#define BR_PRIVATE_SIZE sizeof(struct boston_bridge_private)
++
++static inline struct rtable *br_fake_rtable(struct net_bridge *br)
++{
++	struct boston_bridge_private *priv;
++
++	priv = container_of(br, struct boston_bridge_private, bridge);
++	return &priv->fake_rtable;
++}
++
++static inline u32 *br_fake_metrics(struct net_bridge *br)
++{
++	struct boston_bridge_private *priv;
++
++	priv = container_of(br, struct boston_bridge_private, bridge);
++	return priv->metrics;
++}
++#else
++#define BR_PRIVATE_SIZE sizeof(struct net_bridge)
++
++#if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++static inline struct rtable *br_fake_rtable(struct net_bridge *br)
++{
++	return &br->fake_rtable;
++}
++
++static inline u32 *br_fake_metrics(struct net_bridge *br)
++{
++	return br->metrics;
++}
++#endif
++#endif
++
+ struct br_input_skb_cb {
+ 	struct net_device *brdev;
+ 
+diff --git a/net/core/skbuff.c b/net/core/skbuff.c
+--- a/net/core/skbuff.c
++++ b/net/core/skbuff.c
+@@ -4382,6 +4382,17 @@
+ static void skb_extensions_init(void)
+ {
+ 	BUILD_BUG_ON(SKB_EXT_NUM >= 8);
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++	BUILD_BUG_ON(SKB_EXT_SEC_PATH != 0);
++	BUILD_BUG_ON(SKB_EXT_BRIDGE_NF != 1);
++	BUILD_BUG_ON(SKB_EXT_NUM != 2);
++	BUILD_BUG_ON(sizeof(struct skb_ext) != 8);
++	BUILD_BUG_ON(offsetof(struct skb_ext, refcnt) != 0);
++	BUILD_BUG_ON(offsetof(struct skb_ext, offset) != 4);
++	BUILD_BUG_ON(offsetof(struct skb_ext, chunks) != 5);
++	BUILD_BUG_ON(offsetof(struct skb_ext, bridge_offset) != 6);
++	BUILD_BUG_ON(offsetof(struct skb_ext, data) != 8);
++#endif
+ 	BUILD_BUG_ON(skb_ext_total_length() > 255);
+ 
+ 	skbuff_ext_cache = kmem_cache_create("skbuff_ext_cache",
+@@ -6302,7 +6313,7 @@
+ #ifdef CONFIG_SKB_EXTENSIONS
+ static void *skb_ext_get_ptr(struct skb_ext *ext, enum skb_ext_id id)
+ {
+-	return (void *)ext + (ext->offset[id] * SKB_EXT_ALIGN_VALUE);
++	return (void *)ext + (skb_ext_offset(ext, id) * SKB_EXT_ALIGN_VALUE);
+ }
+ 
+ /**
+@@ -6320,6 +6331,9 @@
+ 
+ 	if (new) {
+ 		memset(new->offset, 0, sizeof(new->offset));
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++		new->bridge_offset = 0;
++#endif
+ 		refcount_set(&new->refcnt, 1);
+ 	}
+ 
+@@ -6372,7 +6386,7 @@
+ 	skb_ext_put(skb);
+ 	newlen = newoff + skb_ext_type_len[id];
+ 	ext->chunks = newlen;
+-	ext->offset[id] = newoff;
++	skb_ext_set_offset(ext, id, newoff);
+ 	skb->extensions = ext;
+ 	skb->active_extensions = 1 << id;
+ 	return skb_ext_get_ptr(ext, id);
+@@ -6418,7 +6432,7 @@
+ 
+ 	newlen = newoff + skb_ext_type_len[id];
+ 	new->chunks = newlen;
+-	new->offset[id] = newoff;
++	skb_ext_set_offset(new, id, newoff);
+ set_active:
+ 	skb->extensions = new;
+ 	skb->active_extensions |= 1 << id;
+diff --git a/net/netfilter/Kconfig b/net/netfilter/Kconfig
+--- a/net/netfilter/Kconfig
++++ b/net/netfilter/Kconfig
+@@ -104,6 +104,16 @@
+ 
+ 	  If unsure, say 'N'.
+ 
++config BOSTON_NETWORK_KABI
++	bool "Boston networking KABI compatibility"
++	depends on ANDROID_KABI_RESERVE
++	depends on NETFILTER_ADVANCED
++	default n
++	help
++	  Preserve legacy Android GKI networking structure layouts
++	  and extension identifiers when enabling additional
++	  container networking features.
++
+ config NF_CONNTRACK_ZONES
+ 	bool  'Connection tracking zones'
+ 	depends on NETFILTER_ADVANCED
+diff --git a/net/netfilter/core.c b/net/netfilter/core.c
+--- a/net/netfilter/core.c
++++ b/net/netfilter/core.c
+@@ -23,6 +23,7 @@
+ #include <linux/mm.h>
+ #include <linux/rcupdate.h>
+ #include <net/net_namespace.h>
++#include <net/netns/generic.h>
+ #include <net/netfilter/nf_queue.h>
+ #include <net/sock.h>
+ 
+@@ -41,6 +42,28 @@
+ 
+ static DEFINE_MUTEX(nf_hook_mutex);
+ 
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && defined(CONFIG_NETFILTER_FAMILY_BRIDGE)
++struct boston_netfilter_pernet {
++	struct nf_hook_entries __rcu *hooks_bridge[NF_INET_NUMHOOKS];
++};
++
++static unsigned int boston_netfilter_net_id;
++
++struct nf_hook_entries __rcu **
++boston_bridge_hooks(const struct net *net)
++{
++	struct boston_netfilter_pernet *priv;
++
++	priv = net_generic(net, boston_netfilter_net_id);
++	BUILD_BUG_ON(sizeof(struct netns_nf) != 248);
++	BUILD_BUG_ON(offsetof(struct netns_nf, hooks_ipv4) != 128);
++	BUILD_BUG_ON(offsetof(struct netns_nf, hooks_ipv6) != 168);
++	BUILD_BUG_ON(offsetof(struct netns_nf, defrag_ipv4) != 232);
++	BUILD_BUG_ON(offsetof(struct netns_nf, defrag_ipv6) != 233);
++	return priv->hooks_bridge;
++}
++#endif
++
+ /* max hooks per family/hooknum */
+ #define MAX_HOOK_COUNT		1024
+ 
+@@ -278,9 +301,9 @@
+ #endif
+ #ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
+ 	case NFPROTO_BRIDGE:
+-		if (WARN_ON_ONCE(ARRAY_SIZE(net->nf.hooks_bridge) <= hooknum))
++		if (WARN_ON_ONCE(NF_INET_NUMHOOKS <= hooknum))
+ 			return NULL;
+-		return net->nf.hooks_bridge + hooknum;
++		return boston_bridge_hooks(net) + hooknum;
+ #endif
+ #ifdef CONFIG_NETFILTER_INGRESS
+ 	case NFPROTO_INET:
+@@ -716,7 +739,7 @@
+ 	__netfilter_net_init(net->nf.hooks_arp, ARRAY_SIZE(net->nf.hooks_arp));
+ #endif
+ #ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
+-	__netfilter_net_init(net->nf.hooks_bridge, ARRAY_SIZE(net->nf.hooks_bridge));
++	__netfilter_net_init(boston_bridge_hooks(net), NF_INET_NUMHOOKS);
+ #endif
+ #ifdef CONFIG_PROC_FS
+ 	net->nf.proc_netfilter = proc_net_mkdir(net, "netfilter",
+@@ -738,6 +761,10 @@
+ }
+ 
+ static struct pernet_operations netfilter_net_ops = {
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && defined(CONFIG_NETFILTER_FAMILY_BRIDGE)
++	.id = &boston_netfilter_net_id,
++	.size = sizeof(struct boston_netfilter_pernet),
++#endif
+ 	.init = netfilter_net_init,
+ 	.exit = netfilter_net_exit,
+ };
+diff --git a/net/netfilter/nf_conntrack_core.c b/net/netfilter/nf_conntrack_core.c
+--- a/net/netfilter/nf_conntrack_core.c
++++ b/net/netfilter/nf_conntrack_core.c
+@@ -2574,6 +2574,15 @@
+ 
+ 	/* struct nf_ct_ext uses u8 to store offsets/size */
+ 	BUILD_BUG_ON(total_extension_size() > 255u);
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && defined(CONFIG_NF_CONNTRACK_ZONES)
++	BUILD_BUG_ON(sizeof(struct nf_conn) != 280);
++	BUILD_BUG_ON(sizeof(struct nf_conntrack_zone) != 4);
++	BUILD_BUG_ON(offsetof(struct nf_conn, timeout) != 8);
++	BUILD_BUG_ON(offsetof(struct nf_conn, zone) != 12);
++	BUILD_BUG_ON(offsetof(struct nf_conn, tuplehash) != 16);
++	BUILD_BUG_ON(offsetof(struct nf_conn, status) != 128);
++	BUILD_BUG_ON(offsetof(struct nf_conn, proto) != 192);
++#endif
+ 
+ 	seqcount_spinlock_init(&nf_conntrack_generation,
+ 			       &nf_conntrack_locks_all_lock);
+diff --git a/net/netfilter/nf_queue.c b/net/netfilter/nf_queue.c
+--- a/net/netfilter/nf_queue.c
++++ b/net/netfilter/nf_queue.c
+@@ -290,7 +290,7 @@
+ 	switch (pf) {
+ #ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
+ 	case NFPROTO_BRIDGE:
+-		return rcu_dereference(net->nf.hooks_bridge[hooknum]);
++		return rcu_dereference(boston_bridge_hooks(net)[hooknum]);
+ #endif
+ 	case NFPROTO_IPV4:
+ 		return rcu_dereference(net->nf.hooks_ipv4[hooknum]);
