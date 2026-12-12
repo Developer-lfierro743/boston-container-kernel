@@ -79,7 +79,13 @@ jobs:
             netns_ct \
             pernet_operations \
             netns_ipv4 \
-            netns_ipv6
+            netns_ipv6 \
+            skb_ext \
+            net_bridge \
+            net_bridge_port \
+            br_input_skb_cb \
+            rtable \
+            rt6_info
           do
             echo "Analyzing $structure"
             pahole -C "$structure" kernel-build/vmlinux \
