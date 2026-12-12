@@ -19,7 +19,12 @@ cp configs/stock.config "$AOSP/boston-stock.config"
 python3 - <<'PY'
 from pathlib import Path
 
-s = Path("configs/build.config.boston").read_text()
+import subprocess
+
+s = subprocess.check_output([
+    "git", "show",
+    "dd6df564dde64a62dbe7be67e54b5646918d85e6:configs/build.config.boston"
+], text=True)
 
 for option in (
     "BOSTON_NETWORK_KABI",
@@ -56,7 +61,8 @@ for patch in "$ROOT"/patches/0004-*.patch; do
     git -C "$AOSP/common" apply "$patch"
 done
 
-cp configs/build.config.boston "$AOSP/build.config.boston"
+git show dd6df564dde64a62dbe7be67e54b5646918d85e6:configs/build.config.boston \
+    > "$AOSP/build.config.boston"
 
 echo "========== RC6 DIAGNOSTIC =========="
 run_diagnostic rc6

@@ -86,6 +86,9 @@ jobs:
           cp configs/build.config.boston \
             aosp/build.config.boston
 
+          cp configs/rc7.config \
+            aosp/boston-rc7.config
+
           mkdir -p dist
 
       - name: Verify hermetic toolchain
@@ -262,6 +265,7 @@ jobs:
           cp configs/rc3.config dist/
           cp configs/rc5.config dist/
           cp configs/rc6.config dist/
+          cp configs/rc7.config dist/
           cp patches/0001-boston-rc1-ipc-kabi.patch dist/
           cp patches/0002-boston-rc3-pids-kabi-experimental.patch dist/
           cp patches/0003-boston-rc5-nftables-kabi.patch dist/
