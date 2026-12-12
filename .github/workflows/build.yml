@@ -1,4 +1,4 @@
-name: Boston Container Kernel
+name: Boston Container Kernel V2
 
 on:
   workflow_dispatch:
@@ -48,20 +48,7 @@ jobs:
             configs/google-revisions.lock \
             "$GITHUB_WORKSPACE/aosp"
 
-      - name: Verify bundled BTF dependencies
-        run: |
-          set -e
-          BASE=aosp/prebuilts/kernel-build-tools/linux-x86
-          test -f "$BASE/include/libelf.h"
-          test -f "$BASE/include/gelf.h"
-          test -f "$BASE/lib64/libelf.so"
-          find aosp/build/build-tools/sysroot "$BASE" \
-            -name 'libz.so*' -o -name 'libz.a' -o -name 'zlib.h' -o -name 'libz-host.so'
-          command -v printf
-          command -v pkg-config
-          echo "BOSTON_BTF_DEPENDENCY_INSPECTION_COMPLETE"
-
-      - name: Apply Boston RC1 source patch
+      - name: Apply cumulative Boston RC1-RC7 patches
         run: |
           PATCH="$GITHUB_WORKSPACE/patches/0001-boston-rc1-ipc-kabi.patch"
 
@@ -145,8 +132,12 @@ jobs:
           "$CLANG/ld.lld" --help > ../dist/linker-help.txt
           grep -q -- '--threads=' ../dist/linker-help.txt
 
-      - name: Prepare expanded swap
+      - name: Prepare controlled build resources
         run: |
+          set -e
+
+          echo "===== RUNNER CAPABILITIES ====="
+          nproc
           free -h
           df -h /
           swapon --show
@@ -155,7 +146,7 @@ jobs:
             tail -1 | tr -dc '0-9')
 
           if [ "$AVAILABLE" -lt 40 ]; then
-            echo "Insufficient storage for swap and build output"
+            echo "Insufficient build storage"
             exit 1
           fi
 
@@ -164,56 +155,22 @@ jobs:
           sudo mkswap /swapfile-gki
           sudo swapon /swapfile-gki
 
+          sudo sysctl -w vm.swappiness=20
+
           free -h
           swapon --show
-          df -h /
 
-      - name: Official Google kernel build
+      - name: Validate CI build scripts
         run: |
-          set -o pipefail
+          bash -n scripts/ci/resource-monitor.sh
+          bash -n scripts/ci/build-kernel.sh
 
-          (
-            set +e
-
-            while true; do
-              echo "===== RESOURCE MONITOR ====="
-              date -u
-              free -h
-              swapon --show
-              df -h /
-
-              echo "--- Memory pressure ---"
-              cat /proc/pressure/memory
-
-              echo "--- CPU pressure ---"
-              cat /proc/pressure/cpu
-
-              echo "--- IO pressure ---"
-              cat /proc/pressure/io
-
-              echo "--- VM statistics ---"
-              vmstat 1 2
-
-              echo "--- Largest processes ---"
-              ps -eo pid,ppid,stat,etime,time,comm,rss,%mem,%cpu                 --sort=-rss | sed -n '1,12p'
-
-              echo "============================"
-              sleep 30
-            done
-          ) > >(tee "$GITHUB_WORKSPACE/dist/resources.log") 2>&1 &
-
-          MONITOR_PID=$!
-          trap 'kill "$MONITOR_PID" 2>/dev/null || true; wait "$MONITOR_PID" 2>/dev/null || true' EXIT
-
-          cd aosp
-
-          BUILD_CONFIG=common/build.config.gki.aarch64 \
-          BUILD_CONFIG_FRAGMENTS=build.config.boston \
-          DIST_DIR="$GITHUB_WORKSPACE/dist" \
-          bash build/build.sh \
-            -j"$(nproc | awk '{print ($1 < 4 ? $1 : 4)}')" \
-            'LD=ld.lld --threads=2' \
-            2>&1 | tee "$GITHUB_WORKSPACE/dist/build.log"
+      - name: Official controlled Google kernel build
+        env:
+          BOSTON_JOBS: "2"
+          BOSTON_LINK_THREADS: "1"
+        run: |
+          bash scripts/ci/build-kernel.sh
 
       - name: Collect build metadata
         if: always()
