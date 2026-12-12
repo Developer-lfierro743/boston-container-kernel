@@ -84,6 +84,8 @@ jobs:
             net_bridge \
             net_bridge_port \
             br_input_skb_cb \
+            nf_queue_entry \
+            nf_hook_state \
             rtable \
             rt6_info
           do
