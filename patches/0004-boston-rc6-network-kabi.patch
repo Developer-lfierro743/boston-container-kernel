@@ -576,17 +576,40 @@ diff --git a/net/netfilter/nf_queue.c b/net/netfilter/nf_queue.c
  #endif
  	return true;
  }
-@@ -201,7 +201,8 @@
+@@ -201,7 +201,31 @@
  		}
  	}
  
 -	entry = kmalloc(sizeof(*entry) + route_key_size, GFP_ATOMIC);
++#if defined(CONFIG_BOSTON_NETWORK_KABI) && IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
++	/* Preserve the compiled RC5 queue ABI. */
++	BUILD_BUG_ON(sizeof(struct nf_queue_entry) != 88);
++	BUILD_BUG_ON(offsetof(struct nf_queue_entry, list) != 0);
++	BUILD_BUG_ON(offsetof(struct nf_queue_entry, skb) != 16);
++	BUILD_BUG_ON(offsetof(struct nf_queue_entry, id) != 24);
++	BUILD_BUG_ON(offsetof(struct nf_queue_entry, hook_index) != 28);
++	BUILD_BUG_ON(offsetof(struct nf_queue_entry, state) != 32);
++	BUILD_BUG_ON(offsetof(struct nf_queue_entry, size) != 80);
++
++	BUILD_BUG_ON(sizeof(struct nf_hook_state) != 48);
++	BUILD_BUG_ON(offsetof(struct nf_hook_state, hook) != 0);
++	BUILD_BUG_ON(offsetof(struct nf_hook_state, pf) != 4);
++	BUILD_BUG_ON(offsetof(struct nf_hook_state, in) != 8);
++	BUILD_BUG_ON(offsetof(struct nf_hook_state, out) != 16);
++	BUILD_BUG_ON(offsetof(struct nf_hook_state, sk) != 24);
++	BUILD_BUG_ON(offsetof(struct nf_hook_state, net) != 32);
++	BUILD_BUG_ON(offsetof(struct nf_hook_state, okfn) != 40);
++
++	BUILD_BUG_ON(sizeof(struct boston_nf_queue_private) != 16);
++	BUILD_BUG_ON(__alignof__(struct boston_nf_queue_private) != 8);
++#endif
++
 +	entry = kmalloc(nf_queue_entry_alloc_size(sizeof(*entry) + route_key_size),
 +			GFP_ATOMIC);
  	if (!entry)
  		return -ENOMEM;
  
-@@ -290,7 +291,7 @@
+@@ -290,7 +314,7 @@
  	switch (pf) {
  #ifdef CONFIG_NETFILTER_FAMILY_BRIDGE
  	case NFPROTO_BRIDGE:
