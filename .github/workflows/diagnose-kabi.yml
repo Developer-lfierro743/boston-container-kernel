@@ -1,0 +1,94 @@
+name: Boston KABI Diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  official:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout build repository
+        uses: actions/checkout@v4
+
+      - name: Reclaim runner storage
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /opt/hostedtoolcache
+          sudo rm -rf /usr/local/share/chromium
+          sudo rm -rf /usr/local/share/powershell
+          sudo rm -rf /usr/local/lib/node_modules
+          sudo apt-get clean
+          df -h /
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git rsync perl python3 ccache \
+            binutils-aarch64-linux-gnu \
+            binutils-arm-linux-gnueabi
+
+      - name: Fetch pinned Google repositories
+        run: |
+          bash scripts/fetch-google.sh \
+            configs/google-revisions.lock \
+            "$GITHUB_WORKSPACE/aosp"
+
+      - name: Prepare diagnostic directories
+        run: mkdir -p dist kabi-diagnostics
+
+      - name: Verify hermetic toolchain
+        run: |
+          cd aosp
+
+          CLANG=prebuilts-master/clang/host/linux-x86/clang-r416183b/bin
+
+          test -x "$CLANG/clang"
+          test -x "$CLANG/ld.lld"
+          test -d build/build-tools/sysroot
+
+          "$CLANG/clang" --version
+          "$CLANG/ld.lld" --version
+
+          for tool in make python3 abidiff pahole; do
+            test -x "build/build-tools/path/linux-x86/$tool"
+          done
+
+          mkdir -p prebuilts/gas/linux-x86
+
+          for prefix in aarch64-linux-gnu arm-linux-gnueabi; do
+            for tool in /usr/bin/"$prefix"-*; do
+              if [ -x "$tool" ]; then
+                ln -sf "$tool" prebuilts/gas/linux-x86/
+              fi
+            done
+          done
+
+          test -x prebuilts/gas/linux-x86/aarch64-linux-gnu-elfedit
+          test -x prebuilts/gas/linux-x86/arm-linux-gnueabi-elfedit
+
+          "$CLANG/ld.lld" --help > ../dist/linker-help.txt
+          grep -q -- '--threads=' ../dist/linker-help.txt
+
+      - name: Generate RC5 and RC6 type signatures
+        run: |
+          mkdir -p dist
+          bash scripts/diagnose-kabi.sh
+
+      - name: Upload KABI diagnostic reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boston-kabi-diagnostics
+          path: kabi-diagnostics/
+          retention-days: 14
+          if-no-files-found: warn
