@@ -51,6 +51,16 @@ rm -rf -- "$AOSP/out"
 echo "========== RC7 CANDIDATE =========="
 
 cp configs/build.config.boston "$AOSP/build.config.boston"
+# Apply RC7 compatibility only to the candidate.
+PATCH5="$ROOT/patches/0005-boston-rc7-linux-kabi.patch"
+
+sha256sum "$PATCH5"
+git -C "$AOSP/common" apply --check "$PATCH5"
+git -C "$AOSP/common" apply "$PATCH5"
+git -C "$AOSP/common" diff --check
+
+echo "BOSTON_RC7_KABI_PATCH_APPLIED"
+
 cp configs/rc7.config "$AOSP/boston-rc7.config"
 
 run_diagnostic rc7

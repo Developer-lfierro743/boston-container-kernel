@@ -75,6 +75,11 @@ jobs:
           sha256sum "$PATCH4"
           git apply --check "$PATCH4"
           git apply "$PATCH4"
+
+          PATCH5="$GITHUB_WORKSPACE/patches/0005-boston-rc7-linux-kabi.patch"
+          sha256sum "$PATCH5"
+          git apply --check "$PATCH5"
+          git apply "$PATCH5"
           git diff --check
           git diff --stat
 
@@ -270,6 +275,7 @@ jobs:
           cp patches/0002-boston-rc3-pids-kabi-experimental.patch dist/
           cp patches/0003-boston-rc5-nftables-kabi.patch dist/
           cp patches/0004-boston-rc6-network-kabi.patch dist/
+          cp patches/0005-boston-rc7-linux-kabi.patch dist/
 
           cd dist
           find . -type f ! -name SHA256SUMS \
