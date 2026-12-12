@@ -70,7 +70,16 @@ jobs:
             cgroup_subsys \
             cgroup_taskset \
             css_task_iter \
-            cftype
+            cftype \
+            net \
+            net_device \
+            sk_buff \
+            nf_conn \
+            netns_nf \
+            netns_ct \
+            pernet_operations \
+            netns_ipv4 \
+            netns_ipv6
           do
             echo "Analyzing $structure"
             pahole -C "$structure" kernel-build/vmlinux \

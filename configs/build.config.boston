@@ -1,4 +1,4 @@
-# Boston Container Kernel RC3-KABI Experimental.
+# Boston Container Kernel RC5-KABI Experimental.
 # Loaded after Google's official GKI configuration.
 
 HERMETIC_TOOLCHAIN=1
@@ -11,7 +11,7 @@ KMI_ENFORCED=1
 function boston_stock_config() {
     cp "${ROOT_DIR}/boston-stock.config" "${OUT_DIR}/.config"
 
-    for option in SYSVIPC POSIX_MQUEUE IPC_NS PID_NS USER_NS CGROUP_PIDS BOSTON_PIDS_KABI; do
+    for option in SYSVIPC POSIX_MQUEUE IPC_NS PID_NS USER_NS CGROUP_PIDS BOSTON_PIDS_KABI NF_TABLES BOSTON_NFTABLES_KABI NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NFT_CT NFT_COUNTER NFT_NAT NFT_MASQ NFT_REDIR NFT_REJECT NFT_COMPAT NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_FIB_INET; do
         "${ROOT_DIR}/${KERNEL_DIR}/scripts/config" \
             --file "${OUT_DIR}/.config" \
             --enable "$option" || return 1
@@ -22,7 +22,7 @@ function boston_stock_config() {
         O="${OUT_DIR}" \
         "${MAKE_ARGS[@]}" olddefconfig) || return 1
 
-    for option in SYSVIPC POSIX_MQUEUE IPC_NS PID_NS USER_NS CGROUP_PIDS BOSTON_PIDS_KABI; do
+    for option in SYSVIPC POSIX_MQUEUE IPC_NS PID_NS USER_NS CGROUP_PIDS BOSTON_PIDS_KABI NF_TABLES BOSTON_NFTABLES_KABI NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NFT_CT NFT_COUNTER NFT_NAT NFT_MASQ NFT_REDIR NFT_REJECT NFT_COMPAT NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_FIB_INET; do
         grep -qx "CONFIG_${option}=y" "${OUT_DIR}/.config" || {
             echo "ERROR: CONFIG_${option} was not enabled"
             return 1
