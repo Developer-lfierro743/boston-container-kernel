@@ -113,6 +113,8 @@ jobs:
             test -x "build/build-tools/path/linux-x86/$tool"
           done
 
+          build/build-tools/path/linux-x86/pahole --version
+
           mkdir -p prebuilts/gas/linux-x86
 
           for prefix in aarch64-linux-gnu arm-linux-gnueabi; do
@@ -219,10 +221,10 @@ jobs:
           BUILD_CONFIG=common/build.config.gki.aarch64 \
           BUILD_CONFIG_FRAGMENTS=build.config.boston \
           DIST_DIR="$GITHUB_WORKSPACE/dist" \
-          nice -n 10 ionice -c 2 -n 7 bash build/build.sh \
-            -j2 \
+          bash build/build.sh \
+            -j"$(nproc | awk '{print ($1 < 4 ? $1 : 4)}')" \
             "CC=$GITHUB_WORKSPACE/scripts/ccache-clang.sh" \
-            'LD=ld.lld --threads=1' \
+            'LD=ld.lld --threads=2' \
             2>&1 | tee "$GITHUB_WORKSPACE/dist/build.log"
 
       - name: Report compiler cache statistics
