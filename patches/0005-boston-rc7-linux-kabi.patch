@@ -1070,3 +1070,37 @@ index 88bde2c..3509918 100644
  #ifdef CONFIG_FAIR_GROUP_SCHED
  
  /* CPU runqueue to which this cfs_rq is attached */
+diff --git a/kernel/sched/pelt.h b/kernel/sched/pelt.h
+index 0245e3e..bc1d0ec 100644
+--- a/kernel/sched/pelt.h
++++ b/kernel/sched/pelt.h
+@@ -151,10 +151,10 @@ static inline u64 rq_clock_pelt(struct rq *rq)
+ /* rq->task_clock normalized against any time this cfs_rq has spent throttled */
+ static inline u64 cfs_rq_clock_pelt(struct cfs_rq *cfs_rq)
+ {
+-	if (unlikely(cfs_rq->throttle_count))
+-		return cfs_rq->throttled_clock_pelt - cfs_rq->throttled_clock_pelt_time;
++	if (unlikely(boston_cfs_runtime_of(cfs_rq)->throttle_count))
++		return boston_cfs_runtime_of(cfs_rq)->throttled_clock_pelt - boston_cfs_runtime_of(cfs_rq)->throttled_clock_pelt_time;
+ 
+-	return rq_clock_pelt(rq_of(cfs_rq)) - cfs_rq->throttled_clock_pelt_time;
++	return rq_clock_pelt(rq_of(cfs_rq)) - boston_cfs_runtime_of(cfs_rq)->throttled_clock_pelt_time;
+ }
+ #else
+ static inline u64 cfs_rq_clock_pelt(struct cfs_rq *cfs_rq)
+diff --git a/kernel/sched/debug.c b/kernel/sched/debug.c
+index f799bcb..f726ba6 100644
+--- a/kernel/sched/debug.c
++++ b/kernel/sched/debug.c
+@@ -621,9 +621,9 @@ void print_cfs_rq(struct seq_file *m, int cpu, struct cfs_rq *cfs_rq)
+ #endif
+ #ifdef CONFIG_CFS_BANDWIDTH
+ 	SEQ_printf(m, "  .%-30s: %d\n", "throttled",
+-			cfs_rq->throttled);
++			boston_cfs_runtime_of(cfs_rq)->throttled);
+ 	SEQ_printf(m, "  .%-30s: %d\n", "throttle_count",
+-			cfs_rq->throttle_count);
++			boston_cfs_runtime_of(cfs_rq)->throttle_count);
+ #endif
+ 
+ #ifdef CONFIG_FAIR_GROUP_SCHED
