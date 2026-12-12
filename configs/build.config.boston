@@ -2,7 +2,6 @@
 # Loaded after Google's official GKI configuration.
 
 HERMETIC_TOOLCHAIN=1
-ADDITIONAL_HOST_TOOLS="${ADDITIONAL_HOST_TOOLS:-} printf"
 LTO=full
 
 TRIM_NONLISTED_KMI=1

@@ -94,11 +94,6 @@ jobs:
           git apply --check "$PATCH5"
           git apply "$PATCH5"
 
-          PATCH6="$GITHUB_WORKSPACE/patches/0006-boston-rc7-btf-host-toolchain.patch"
-          sha256sum "$PATCH6"
-          git apply --check "$PATCH6"
-          git apply "$PATCH6"
-          echo "BOSTON_BTF_HOST_PATCH_APPLIED"
           git diff --check
           git diff --stat
 
