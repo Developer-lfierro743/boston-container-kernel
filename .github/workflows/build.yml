@@ -38,7 +38,7 @@ jobs:
             -o Dir::Etc::sourceparts=- \
             -o Acquire::Retries=3 update
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y \
-            git rsync perl python3 ccache libelf-dev zlib1g-dev pkg-config coreutils \
+            git rsync perl python3 libelf-dev zlib1g-dev pkg-config coreutils \
             binutils-aarch64-linux-gnu \
             binutils-arm-linux-gnueabi
 
@@ -150,31 +150,6 @@ jobs:
           "$CLANG/ld.lld" --help > ../dist/linker-help.txt
           grep -q -- '--threads=' ../dist/linker-help.txt
 
-      - name: Restore compiler cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/boston-ccache
-          key: boston-ccache-v1-${{ runner.os }}-${{ hashFiles('configs/google-revisions.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            boston-ccache-v1-${{ runner.os }}-${{ hashFiles('configs/google-revisions.lock') }}-
-
-      - name: Prepare compiler cache
-        run: |
-          export CCACHE_DIR="$HOME/.cache/boston-ccache"
-          mkdir -p "$CCACHE_DIR"
-
-          ccache --set-config=max_size=4G
-          ccache --set-config=compression=true
-          ccache --set-config=compiler_check=content
-          ccache --zero-stats
-          ccache --version
-          ccache --show-config
-
-          echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
-          echo "BOSTON_REAL_CLANG=$GITHUB_WORKSPACE/aosp/prebuilts-master/clang/host/linux-x86/clang-r416183b/bin/clang" >> "$GITHUB_ENV"
-
-          test -x scripts/ccache-clang.sh
-
       - name: Prepare expanded swap
         run: |
           free -h
@@ -242,25 +217,8 @@ jobs:
           DIST_DIR="$GITHUB_WORKSPACE/dist" \
           bash build/build.sh \
             -j"$(nproc | awk '{print ($1 < 4 ? $1 : 4)}')" \
-            "CC=$GITHUB_WORKSPACE/scripts/ccache-clang.sh" \
             'LD=ld.lld --threads=2' \
             2>&1 | tee "$GITHUB_WORKSPACE/dist/build.log"
-
-      - name: Report compiler cache statistics
-        if: always()
-        run: |
-          if [ -n "${CCACHE_DIR:-}" ] && [ -d "$CCACHE_DIR" ]; then
-            mkdir -p dist
-            ccache --show-stats | tee dist/ccache-stats.txt
-            du -sh "$CCACHE_DIR"
-          fi
-
-      - name: Save compiler cache
-        if: always() && !cancelled()
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/boston-ccache
-          key: boston-ccache-v1-${{ runner.os }}-${{ hashFiles('configs/google-revisions.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Collect build metadata
         if: always()
