@@ -1,0 +1,23 @@
+diff --git a/tools/bpf/resolve_btfids/Makefile b/tools/bpf/resolve_btfids/Makefile
+index af9f9d3..5b53628 100644
+--- a/tools/bpf/resolve_btfids/Makefile
++++ b/tools/bpf/resolve_btfids/Makefile
+@@ -45,14 +45,16 @@ $(SUBCMDOBJ): fixdep FORCE | $(OUTPUT)/libsubcmd
+ 	$(Q)$(MAKE) -C $(SUBCMD_SRC) OUTPUT=$(abspath $(dir $@))/ $(abspath $@)
+ 
+ $(BPFOBJ): $(wildcard $(LIBBPF_SRC)/*.[ch] $(LIBBPF_SRC)/Makefile) | $(OUTPUT)/libbpf
+-	$(Q)$(MAKE) $(submake_extras) -C $(LIBBPF_SRC)  OUTPUT=$(abspath $(dir $@))/ $(abspath $@)
++	$(Q)$(MAKE) $(submake_extras) -C $(LIBBPF_SRC) EXTRA_CFLAGS="$(HOSTCFLAGS) -g -O2" LDFLAGS="$(HOSTLDFLAGS)" OUTPUT=$(abspath $(dir $@))/ $(abspath $@)
+ 
+-CFLAGS := -g \
++CFLAGS := $(HOSTCFLAGS) -g \
+           -I$(srctree)/tools/include \
+           -I$(srctree)/tools/include/uapi \
+           -I$(LIBBPF_SRC) \
+           -I$(SUBCMD_SRC)
+ 
++LDFLAGS += $(HOSTLDFLAGS)
++
+ LIBS = -lelf -lz
+ 
+ export srctree OUTPUT CFLAGS Q

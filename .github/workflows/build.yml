@@ -38,7 +38,7 @@ jobs:
             -o Dir::Etc::sourceparts=- \
             -o Acquire::Retries=3 update
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y \
-            git rsync perl python3 ccache \
+            git rsync perl python3 ccache libelf-dev zlib1g-dev pkg-config coreutils \
             binutils-aarch64-linux-gnu \
             binutils-arm-linux-gnueabi
 
@@ -47,6 +47,19 @@ jobs:
           bash scripts/fetch-google.sh \
             configs/google-revisions.lock \
             "$GITHUB_WORKSPACE/aosp"
+
+      - name: Verify bundled BTF dependencies
+        run: |
+          set -e
+          BASE=aosp/prebuilts/kernel-build-tools/linux-x86
+          test -f "$BASE/include/libelf.h"
+          test -f "$BASE/include/gelf.h"
+          test -f "$BASE/lib64/libelf.so"
+          find aosp/build/build-tools/sysroot "$BASE" \
+            -name 'libz.so*' -o -name 'libz.a' -o -name 'zlib.h' -o -name 'libz-host.so'
+          command -v printf
+          command -v pkg-config
+          echo "BOSTON_BTF_DEPENDENCY_INSPECTION_COMPLETE"
 
       - name: Apply Boston RC1 source patch
         run: |
@@ -80,6 +93,12 @@ jobs:
           sha256sum "$PATCH5"
           git apply --check "$PATCH5"
           git apply "$PATCH5"
+
+          PATCH6="$GITHUB_WORKSPACE/patches/0006-boston-rc7-btf-host-toolchain.patch"
+          sha256sum "$PATCH6"
+          git apply --check "$PATCH6"
+          git apply "$PATCH6"
+          echo "BOSTON_BTF_HOST_PATCH_APPLIED"
           git diff --check
           git diff --stat
 
