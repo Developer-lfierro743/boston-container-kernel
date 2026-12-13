@@ -81,6 +81,11 @@ jobs:
           git apply --check "$PATCH5"
           git apply "$PATCH5"
 
+          PATCH7="$GITHUB_WORKSPACE/patches/0007-boston-rc8-dmabuf-export.patch"
+          sha256sum "$PATCH7"
+          git apply --check "$PATCH7"
+          git apply "$PATCH7"
+
           git diff --check
           git diff --stat
 
@@ -207,6 +212,7 @@ jobs:
           cp patches/0003-boston-rc5-nftables-kabi.patch dist/
           cp patches/0004-boston-rc6-network-kabi.patch dist/
           cp patches/0005-boston-rc7-linux-kabi.patch dist/
+          cp patches/0007-boston-rc8-dmabuf-export.patch dist/
 
           cd dist
           find . -type f ! -name SHA256SUMS \

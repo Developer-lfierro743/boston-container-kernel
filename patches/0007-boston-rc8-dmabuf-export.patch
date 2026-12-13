@@ -1,0 +1,230 @@
+diff --git a/drivers/dma-buf/dma-buf.c b/drivers/dma-buf/dma-buf.c
+index da4f934..8255840 100644
+--- a/drivers/dma-buf/dma-buf.c
++++ b/drivers/dma-buf/dma-buf.c
+@@ -15,6 +15,8 @@
+ #include <linux/slab.h>
+ #include <linux/dma-buf.h>
+ #include <linux/dma-fence.h>
++#include <linux/dma-fence-array.h>
++#include <linux/sync_file.h>
+ #include <linux/anon_inodes.h>
+ #include <linux/export.h>
+ #include <linux/debugfs.h>
+@@ -403,6 +405,133 @@ static long dma_buf_set_name_user(struct dma_buf *dmabuf, const char __user *buf
+ 	return ret;
+ }
+ 
++
++#if IS_ENABLED(CONFIG_SYNC_FILE)
++
++/*
++ * Boston RC8: adapt the Linux 6.0 export-sync-file
++ * interface to the Android 5.10 reservation API.
++ */
++static int boston_dma_resv_snapshot(struct dma_resv *resv,
++				   unsigned int flags,
++				   struct dma_fence **out)
++{
++	struct dma_fence **fences = NULL;
++	struct dma_fence_array *array;
++	unsigned int count = 0;
++	unsigned int i;
++	int ret;
++
++	*out = NULL;
++
++	if (!(flags & DMA_BUF_SYNC_WRITE)) {
++		*out = dma_resv_get_excl_rcu(resv);
++		return 0;
++	}
++
++	ret = dma_resv_get_fences_rcu(resv, NULL,
++				      &count, &fences);
++	if (ret)
++		return ret;
++
++	if (!count) {
++		kfree(fences);
++		return 0;
++	}
++
++	if (count == 1) {
++		*out = fences[0];
++		kfree(fences);
++		return 0;
++	}
++
++	/*
++	 * Reject nested arrays in this experimental
++	 * implementation until safe unwrapping is available.
++	 */
++	for (i = 0; i < count; i++) {
++		if (dma_fence_is_array(fences[i])) {
++			ret = -EOPNOTSUPP;
++			goto err_put_fences;
++		}
++	}
++
++	array = dma_fence_array_create(
++		count, fences,
++		dma_fence_context_alloc(1), 1, false);
++
++	if (!array) {
++		ret = -ENOMEM;
++		goto err_put_fences;
++	}
++
++	*out = &array->base;
++	return 0;
++
++err_put_fences:
++	for (i = 0; i < count; i++)
++		dma_fence_put(fences[i]);
++
++	kfree(fences);
++	return ret;
++}
++
++static long dma_buf_export_sync_file(struct dma_buf *dmabuf,
++				     void __user *user_data)
++{
++	struct dma_buf_export_sync_file arg;
++	struct dma_fence *fence = NULL;
++	struct sync_file *sync_file;
++	int fd, ret;
++
++	if (copy_from_user(&arg, user_data, sizeof(arg)))
++		return -EFAULT;
++
++	if (arg.flags & ~DMA_BUF_SYNC_RW)
++		return -EINVAL;
++
++	if (!(arg.flags & DMA_BUF_SYNC_RW))
++		return -EINVAL;
++
++	fd = get_unused_fd_flags(O_CLOEXEC);
++	if (fd < 0)
++		return fd;
++
++	ret = boston_dma_resv_snapshot(dmabuf->resv,
++				       arg.flags, &fence);
++	if (ret)
++		goto err_put_fd;
++
++	if (!fence)
++		fence = dma_fence_get_stub();
++
++	sync_file = sync_file_create(fence);
++	dma_fence_put(fence);
++
++	if (!sync_file) {
++		ret = -ENOMEM;
++		goto err_put_fd;
++	}
++
++	arg.fd = fd;
++
++	if (copy_to_user(user_data, &arg, sizeof(arg))) {
++		ret = -EFAULT;
++		goto err_put_file;
++	}
++
++	fd_install(fd, sync_file->file);
++	return 0;
++
++err_put_file:
++	fput(sync_file->file);
++err_put_fd:
++	put_unused_fd(fd);
++	return ret;
++}
++
++#endif
++
+ static long dma_buf_ioctl(struct file *file,
+ 			  unsigned int cmd, unsigned long arg)
+ {
+@@ -442,6 +571,12 @@ static long dma_buf_ioctl(struct file *file,
+ 
+ 		return ret;
+ 
++#if IS_ENABLED(CONFIG_SYNC_FILE)
++	case DMA_BUF_IOCTL_EXPORT_SYNC_FILE:
++		return dma_buf_export_sync_file(
++			dmabuf, (void __user *)arg);
++#endif
++
+ 	case DMA_BUF_SET_NAME_A:
+ 	case DMA_BUF_SET_NAME_B:
+ 		return dma_buf_set_name_user(dmabuf, (const char __user *)arg);
+diff --git a/include/uapi/linux/dma-buf.h b/include/uapi/linux/dma-buf.h
+index f76d117..7e43c59 100644
+--- a/include/uapi/linux/dma-buf.h
++++ b/include/uapi/linux/dma-buf.h
+@@ -37,6 +37,58 @@ struct dma_buf_sync {
+ 
+ #define DMA_BUF_NAME_LEN	32
+ 
++/**
++ * struct dma_buf_export_sync_file - Get a sync_file from a dma-buf
++ *
++ * Userspace can perform a DMA_BUF_IOCTL_EXPORT_SYNC_FILE to retrieve the
++ * current set of fences on a dma-buf file descriptor as a sync_file.  CPU
++ * waits via poll() or other driver-specific mechanisms typically wait on
++ * whatever fences are on the dma-buf at the time the wait begins.  This
++ * is similar except that it takes a snapshot of the current fences on the
++ * dma-buf for waiting later instead of waiting immediately.  This is
++ * useful for modern graphics APIs such as Vulkan which assume an explicit
++ * synchronization model but still need to inter-operate with dma-buf.
++ *
++ * The intended usage pattern is the following:
++ *
++ *  1. Export a sync_file with flags corresponding to the expected GPU usage
++ *     via DMA_BUF_IOCTL_EXPORT_SYNC_FILE.
++ *
++ *  2. Submit rendering work which uses the dma-buf.  The work should wait on
++ *     the exported sync file before rendering and produce another sync_file
++ *     when complete.
++ *
++ *  3. Import the rendering-complete sync_file into the dma-buf with flags
++ *     corresponding to the GPU usage via DMA_BUF_IOCTL_IMPORT_SYNC_FILE.
++ *
++ * Unlike doing implicit synchronization via a GPU kernel driver's exec ioctl,
++ * the above is not a single atomic operation.  If userspace wants to ensure
++ * ordering via these fences, it is the respnosibility of userspace to use
++ * locks or other mechanisms to ensure that no other context adds fences or
++ * submits work between steps 1 and 3 above.
++ */
++struct dma_buf_export_sync_file {
++	/**
++	 * @flags: Read/write flags
++	 *
++	 * Must be DMA_BUF_SYNC_READ, DMA_BUF_SYNC_WRITE, or both.
++	 *
++	 * If DMA_BUF_SYNC_READ is set and DMA_BUF_SYNC_WRITE is not set,
++	 * the returned sync file waits on any writers of the dma-buf to
++	 * complete.  Waiting on the returned sync file is equivalent to
++	 * poll() with POLLIN.
++	 *
++	 * If DMA_BUF_SYNC_WRITE is set, the returned sync file waits on
++	 * any users of the dma-buf (read or write) to complete.  Waiting
++	 * on the returned sync file is equivalent to poll() with POLLOUT.
++	 * If both DMA_BUF_SYNC_WRITE and DMA_BUF_SYNC_READ are set, this
++	 * is equivalent to just DMA_BUF_SYNC_WRITE.
++	 */
++	__u32 flags;
++	/** @fd: Returned sync file descriptor */
++	__s32 fd;
++};
++
+ #define DMA_BUF_BASE		'b'
+ #define DMA_BUF_IOCTL_SYNC	_IOW(DMA_BUF_BASE, 0, struct dma_buf_sync)
+ 
+@@ -47,4 +99,6 @@ struct dma_buf_sync {
+ #define DMA_BUF_SET_NAME_A	_IOW(DMA_BUF_BASE, 1, __u32)
+ #define DMA_BUF_SET_NAME_B	_IOW(DMA_BUF_BASE, 1, __u64)
+ 
++#define DMA_BUF_IOCTL_EXPORT_SYNC_FILE _IOWR(DMA_BUF_BASE, 2, struct dma_buf_export_sync_file)
++
+ #endif
