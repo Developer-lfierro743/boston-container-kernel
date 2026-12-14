@@ -54,7 +54,7 @@ jobs:
 
           cd aosp/common
 
-          test "$(git rev-parse HEAD)" = "d39eb19e2e283d036f43da23b8a6a453a383bf91"
+          test "$(git rev-parse HEAD)" = "2f6ba8bd3d6e226cd9a953b81a8697dec529c39c"
 
           sha256sum "$PATCH"
           git apply --check "$PATCH"
