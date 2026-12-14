@@ -1,0 +1,241 @@
+name: Boston Container Kernel - Build Engine V3
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  official:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout build repository
+        uses: actions/checkout@v4
+
+      - name: Reclaim runner storage
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /opt/hostedtoolcache
+          sudo rm -rf /usr/local/share/chromium
+          sudo rm -rf /usr/local/share/powershell
+          sudo rm -rf /usr/local/lib/node_modules
+          sudo apt-get clean
+          df -h /
+
+      - name: Install host dependencies
+        run: |
+          # Use Ubuntu repositories only for kernel build dependencies.
+          test -f /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get \
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
+            -o Dir::Etc::sourceparts=- \
+            -o Acquire::Retries=3 update
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y \
+            git rsync perl python3 libelf-dev zlib1g-dev pkg-config coreutils \
+            binutils-aarch64-linux-gnu \
+            binutils-arm-linux-gnueabi
+
+      - name: Fetch pinned Google repositories
+        run: |
+          bash scripts/fetch-google.sh \
+            configs/google-revisions.lock \
+            "$GITHUB_WORKSPACE/aosp"
+
+      - name: Apply cumulative Boston RC1-RC7 patches
+        run: |
+          PATCH="$GITHUB_WORKSPACE/patches/0001-boston-rc1-ipc-kabi.patch"
+
+          cd aosp/common
+
+          test "$(git rev-parse HEAD)" = "d39eb19e2e283d036f43da23b8a6a453a383bf91"
+
+          sha256sum "$PATCH"
+          git apply --check "$PATCH"
+          git apply "$PATCH"
+
+          PATCH2="$GITHUB_WORKSPACE/patches/0002-boston-rc3-pids-kabi-experimental.patch"
+
+          sha256sum "$PATCH2"
+          git apply --check "$PATCH2"
+          git apply "$PATCH2"
+
+          PATCH3="$GITHUB_WORKSPACE/patches/0003-boston-rc5-nftables-kabi.patch"
+          sha256sum "$PATCH3"
+          git apply --check "$PATCH3"
+          git apply "$PATCH3"
+
+          PATCH4="$GITHUB_WORKSPACE/patches/0004-boston-rc6-network-kabi.patch"
+          sha256sum "$PATCH4"
+          git apply --check "$PATCH4"
+          git apply "$PATCH4"
+
+          PATCH5="$GITHUB_WORKSPACE/patches/0005-boston-rc7-linux-kabi.patch"
+          sha256sum "$PATCH5"
+          git apply --check "$PATCH5"
+          git apply "$PATCH5"
+
+          PATCH7="$GITHUB_WORKSPACE/patches/0007-boston-rc8-dmabuf-export.patch"
+          sha256sum "$PATCH7"
+          git apply --check "$PATCH7"
+          git apply "$PATCH7"
+
+          PATCH8="$GITHUB_WORKSPACE/patches/0008-boston-rc9-dmabuf-import.patch"
+          sha256sum "$PATCH8"
+          git apply --check "$PATCH8"
+          git apply "$PATCH8"
+
+          git diff --check
+          git diff --stat
+
+      - name: Prepare Boston configuration
+        run: |
+          cp configs/stock.config \
+            aosp/boston-stock.config
+
+          cp configs/build.config.boston \
+            aosp/build.config.boston
+
+          cp configs/rc7.config \
+            aosp/boston-rc7.config
+
+          mkdir -p dist
+
+      - name: Verify hermetic toolchain
+        run: |
+          cd aosp
+
+          CLANG=prebuilts-master/clang/host/linux-x86/clang-r416183b/bin
+
+          test -x "$CLANG/clang"
+          test -x "$CLANG/ld.lld"
+          test -d build/build-tools/sysroot
+
+          "$CLANG/clang" --version
+          "$CLANG/ld.lld" --version
+
+          for tool in make python3 abidiff pahole; do
+            test -x "build/build-tools/path/linux-x86/$tool"
+          done
+
+          build/build-tools/path/linux-x86/pahole --version
+
+          mkdir -p prebuilts/gas/linux-x86
+
+          for prefix in aarch64-linux-gnu arm-linux-gnueabi; do
+            for tool in /usr/bin/"$prefix"-*; do
+              if [ -x "$tool" ]; then
+                ln -sf "$tool" prebuilts/gas/linux-x86/
+              fi
+            done
+          done
+
+          test -x prebuilts/gas/linux-x86/aarch64-linux-gnu-elfedit
+          test -x prebuilts/gas/linux-x86/arm-linux-gnueabi-elfedit
+
+          "$CLANG/ld.lld" --help > ../dist/linker-help.txt
+          grep -q -- '--threads=' ../dist/linker-help.txt
+
+      - name: Prepare adaptive V3 build resources
+        run: |
+          bash scripts/ci/v3/prepare-resources.sh
+
+      - name: Validate CI build scripts
+        run: |
+          bash -n scripts/ci/v3/prepare-resources.sh
+          bash -n scripts/ci/v3/resource-monitor.sh
+          bash -n scripts/ci/v3/build-kernel.sh
+
+      - name: Install compiler cache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache
+          ccache --version
+
+      - name: Restore Boston compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/boston-ccache
+          key: boston-v3-${{ runner.os }}-${{ hashFiles('configs/google-revisions.lock', 'configs/*.config', 'configs/build.config.boston') }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boston-v3-${{ runner.os }}-${{ hashFiles('configs/google-revisions.lock', 'configs/*.config', 'configs/build.config.boston') }}-
+
+      - name: Configure compiler cache
+        run: |
+          export CCACHE_DIR="$HOME/.cache/boston-ccache"
+          mkdir -p "$CCACHE_DIR"
+          ccache --max-size=4G
+          ccache --set-config=compiler_check=content
+          ccache --zero-stats
+          ccache --show-stats
+
+          echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+          echo "BOSTON_CCACHE=1" >> "$GITHUB_ENV"
+
+      - name: Official adaptive Google kernel build
+        run: |
+          nice -n 10 bash scripts/ci/v3/build-kernel.sh
+
+      - name: Report compiler cache statistics
+        if: always()
+        run: |
+          if command -v ccache >/dev/null; then
+            ccache --show-stats | tee dist/ccache-stats.txt
+          fi
+
+      - name: Collect build metadata
+        if: always()
+        run: |
+          mkdir -p dist
+
+          OUT=aosp/out/android12-5.10/common
+
+          for file in .config Module.symvers modules.order abi_symbollist.raw; do
+            if [ -f "$OUT/$file" ]; then
+              cp "$OUT/$file" dist/
+            fi
+          done
+
+          if [ -f dist/.config ]; then
+            mv dist/.config dist/resolved.config
+          fi
+
+          free -h > dist/final-memory.txt
+          df -h > dist/final-disk.txt
+          swapon --show > dist/final-swap.txt
+          sudo dmesg -T > dist/dmesg.txt || true
+
+          cp configs/google-revisions.lock dist/
+          cp configs/build.config.boston dist/
+          cp configs/rc1.config dist/
+          cp configs/rc2.config dist/
+          cp configs/rc3.config dist/
+          cp configs/rc5.config dist/
+          cp configs/rc6.config dist/
+          cp configs/rc7.config dist/
+          cp patches/0001-boston-rc1-ipc-kabi.patch dist/
+          cp patches/0002-boston-rc3-pids-kabi-experimental.patch dist/
+          cp patches/0003-boston-rc5-nftables-kabi.patch dist/
+          cp patches/0004-boston-rc6-network-kabi.patch dist/
+          cp patches/0005-boston-rc7-linux-kabi.patch dist/
+          cp patches/0007-boston-rc8-dmabuf-export.patch dist/
+          cp patches/0008-boston-rc9-dmabuf-import.patch dist/
+
+          cd dist
+          find . -type f ! -name SHA256SUMS \
+            -print0 | sort -z |
+            xargs -0 -r sha256sum > SHA256SUMS
+
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boston-container-kernel
+          path: dist/
+          retention-days: 14
