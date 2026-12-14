@@ -13,7 +13,7 @@ LINK_THREADS="${BOSTON_LINK_THREADS:-1}"
 
 mkdir -p "$DIST"
 
-echo "===== BOSTON BUILD ENGINE V2 ====="
+echo "===== BOSTON BUILD ENGINE V3 ====="
 echo "Compilation jobs: $JOBS"
 echo "Linker threads: $LINK_THREADS"
 echo "Available CPUs: $(nproc)"
@@ -37,8 +37,18 @@ export BUILD_CONFIG=common/build.config.gki.aarch64
 export BUILD_CONFIG_FRAGMENTS=build.config.boston
 export DIST_DIR="$DIST"
 
-nice -n 10 bash build/build.sh \
+CACHE_ARGS=()
+
+if [[ "${BOSTON_CCACHE:-0}" == "1" ]]; then
+    CACHE_ARGS+=("CC=$ROOT/scripts/ci/clang-cache.sh")
+    echo "Boston compiler cache enabled"
+else
+    echo "Boston compiler cache disabled"
+fi
+
+bash build/build.sh \
     -j"$JOBS" \
+    "${CACHE_ARGS[@]}" \
     "LD=ld.lld --threads=$LINK_THREADS" \
     2>&1 | tee "$DIST/build.log"
 

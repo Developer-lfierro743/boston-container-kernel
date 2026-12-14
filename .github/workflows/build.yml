@@ -1,4 +1,4 @@
-name: Boston Container Kernel V2
+name: Boston Container Kernel V3
 
 on:
   workflow_dispatch:
@@ -137,45 +137,52 @@ jobs:
           "$CLANG/ld.lld" --help > ../dist/linker-help.txt
           grep -q -- '--threads=' ../dist/linker-help.txt
 
-      - name: Prepare controlled build resources
+      - name: Prepare adaptive V3 build resources
         run: |
-          set -e
-
-          echo "===== RUNNER CAPABILITIES ====="
-          nproc
-          free -h
-          df -h /
-          swapon --show
-
-          AVAILABLE=$(df -BG --output=avail / |
-            tail -1 | tr -dc '0-9')
-
-          if [ "$AVAILABLE" -lt 40 ]; then
-            echo "Insufficient build storage"
-            exit 1
-          fi
-
-          sudo fallocate -l 24G /swapfile-gki
-          sudo chmod 600 /swapfile-gki
-          sudo mkswap /swapfile-gki
-          sudo swapon /swapfile-gki
-
-          sudo sysctl -w vm.swappiness=20
-
-          free -h
-          swapon --show
+          bash scripts/ci/prepare-resources.sh
 
       - name: Validate CI build scripts
         run: |
+          bash -n scripts/ci/prepare-resources.sh
           bash -n scripts/ci/resource-monitor.sh
           bash -n scripts/ci/build-kernel.sh
 
-      - name: Official controlled Google kernel build
-        env:
-          BOSTON_JOBS: "2"
-          BOSTON_LINK_THREADS: "1"
+      - name: Install compiler cache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache
+          ccache --version
+
+      - name: Restore Boston compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/boston-ccache
+          key: boston-v3-${{ runner.os }}-${{ hashFiles('configs/google-revisions.lock', 'configs/*.config', 'configs/build.config.boston') }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boston-v3-${{ runner.os }}-${{ hashFiles('configs/google-revisions.lock', 'configs/*.config', 'configs/build.config.boston') }}-
+
+      - name: Configure compiler cache
+        run: |
+          export CCACHE_DIR="$HOME/.cache/boston-ccache"
+          mkdir -p "$CCACHE_DIR"
+          ccache --max-size=4G
+          ccache --set-config=compiler_check=content
+          ccache --zero-stats
+          ccache --show-stats
+
+          echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+          echo "BOSTON_CCACHE=1" >> "$GITHUB_ENV"
+
+      - name: Official adaptive Google kernel build
         run: |
           bash scripts/ci/build-kernel.sh
+
+      - name: Report compiler cache statistics
+        if: always()
+        run: |
+          if command -v ccache >/dev/null; then
+            ccache --show-stats | tee dist/ccache-stats.txt
+          fi
 
       - name: Collect build metadata
         if: always()
