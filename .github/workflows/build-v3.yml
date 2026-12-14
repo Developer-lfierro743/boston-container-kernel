@@ -1,0 +1,10 @@
+name: Boston Container Kernel - Build Engine V3
+
+on:
+  workflow_dispatch:
+
+jobs:
+  registration:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Select a V3-enabled development branch to compile."
